@@ -24,7 +24,7 @@ internal static class TextContextAnalyzer
         Func<string, IReadOnlyList<TextReadingSnapshot>>? lookup = null,
         SimpleClauseAgreementResolver.VerbReadingAuthority? verbAuthority = null)
     {
-        var (context, syntax, _, _, _) = CalculateWithArtifacts(
+        var (context, syntax, _, _, _, _) = CalculateWithArtifacts(
             analysis, options, cancellationToken, sharedMorphology,
             verbFrames, postverbalDirectObjectMaxRatio, directObjectFrame, lookup, verbAuthority);
         return (context, syntax);
@@ -33,7 +33,8 @@ internal static class TextContextAnalyzer
     internal static (TextContextEvidence Context, TextSyntaxEvidence Syntax,
         IReadOnlyList<SentenceClauseMap?> ClauseMaps,
         IReadOnlyDictionary<(int Start, int Length), IReadOnlyList<ClauseFusionAnalyzer.ArticleTarget>> ArticleTargetsBySentence,
-        IReadOnlyList<ClauseFusionAnalyzer.NominalArticleRole> NominalRepairArticles)
+        IReadOnlyList<ClauseFusionAnalyzer.NominalArticleRole> NominalRepairArticles,
+        IReadOnlyList<IReadOnlyList<ClauseFusionAnalyzer.CopularAdjectiveClause>> OwnedCopularBySentence)
         CalculateWithArtifacts(
             TextAnalysis analysis, TextContextOptions options, CancellationToken cancellationToken,
             MorphologyEvidenceProjection.View? sharedMorphology = null,
@@ -50,13 +51,14 @@ internal static class TextContextAnalyzer
         {
             var (unavailableContext, unavailableSyntax) = Unavailable(unavailable, options);
             return (unavailableContext, unavailableSyntax, [],
-                new Dictionary<(int Start, int Length), IReadOnlyList<ClauseFusionAnalyzer.ArticleTarget>>(), []);
+                new Dictionary<(int Start, int Length), IReadOnlyList<ClauseFusionAnalyzer.ArticleTarget>>(), [], []);
         }
         var byToken = morphology.ByToken;
         var orderedTokens = morphology.OrderedTokens;
         var contextSentences = new List<TextContextSentence>();
         var syntaxSentences = new List<TextSyntaxSentence>();
         var clauseMaps = new List<SentenceClauseMap?>(analysis.Sentences.Count);
+        var ownedCopularBySentence = new List<IReadOnlyList<ClauseFusionAnalyzer.CopularAdjectiveClause>>(analysis.Sentences.Count);
         var articleTargetsBySentence = new Dictionary<(int Start, int Length), IReadOnlyList<ClauseFusionAnalyzer.ArticleTarget>>();
         List<ClauseFusionAnalyzer.NominalArticleRole>? nominalRepairArticles = options.IncludeGrammarEvidence ? [] : null;
         int[] groupCounts = new int[AdditionalGroupIds.Length];
@@ -99,41 +101,48 @@ internal static class TextContextAnalyzer
                 ? SimpleClauseAgreementResolver.ResolveSentence(sharedMap, CanonicalKey, verbAuthority, cancellationToken, verbFrames)
                 : null;
             bool matrixOwnedByR3 = r3 is { MatrixOwned: true };
-            ContextOverlayInput input = productive is not null
-                ? productive
-                : matrixOwnedByR3
-                    ? r3!.MatrixOverlayInput!
-                    : !sentenceComplete
-                        ? new ContextOverlayInput(true, true, "reading_limit_reached", [], [], [])
-                        : sharedMap is { Clauses.Count: > 0 } && !sharedMap.Clauses.Any(c => c.Matrix)
-                            ? new ContextOverlayInput(true, false, null, [], [], [])
-                            : ContextLanes.Calculate(analysis.Text, sentence, exactLaneWords, CanonicalKey, cancellationToken);
-            ContextSelectionOverlay? selected = ContextJointSelection.Select(input, cancellationToken);
-            ContextOverlayInput? exactDiagnostics = productive is null && sentenceComplete
-                ? ContextLanes.CalculateExactAgreement(analysis.Text, sentence, laneWords, CanonicalKey, cancellationToken,
-                    includeFiniteAgreement: !matrixOwnedByR3) : null;
-            TextContextRoleSelection MapRole(ContextOverlayRoleSelection role) => new((TextContextRole)role.Role,
-                role.TokenIndex, role.Start, role.Length, References(role.TokenIndex, role.AlternativeIndices), Freeze(role.EvidenceCodes))
-                { GraphReadings = GraphReferences(role.TokenIndex, role.AlternativeIndices) };
-            ContextOverlayInput? prefixDiagnostics = productive is null && sentenceComplete && !matrixOwnedByR3
-                ? ContextLanes.CalculateExactPronounPrefix(analysis.Text, sentence, laneWords, CanonicalKey, cancellationToken) : null;
-            var subordinate = hasComma && sentenceComplete ? ContextLanes.CalculateSubordinatePronounPrefixes(analysis.Text, sentence, analysis.Tokens,
-                laneWords, protectedSpans, firstProtected, CanonicalKey, cancellationToken) : [];
-            var clause = productive is null && !protectedSentence && !(r3?.HasOwnedClause == true)
-                ? LocalClauseRoleLinker.Calculate(analysis, sentence, laneWords, CanonicalKey, cancellationToken) : null;
             var fusion = productive is null
                 ? ClauseFusionAnalyzer.Analyze(analysis, sentence, laneWords, protectedSpans, CanonicalKey, cancellationToken,
                     verbFrames, postverbalDirectObjectMaxRatio, directObjectFrame, lookup, sharedMap, r3?.OwnedClauseIds,
                     includeNominalRepairSupport: options.IncludeGrammarEvidence,
                     includeCoordinatedPredicates: options.IncludeAdditionalRoleHeuristics) : null;
             clauseMaps.Add(fusion?.ClauseMap ?? sharedMap);
+            ownedCopularBySentence.Add(fusion?.OwnedCopularClauses ?? []);
             if (fusion is not null)
             {
                 articleTargetsBySentence[(sentence.Start, sentence.Length)] = fusion.ArticleTargets;
                 nominalRepairArticles?.AddRange(fusion.NominalRepairArticles);
             }
+            var copularMatrix = !matrixOwnedByR3 ? fusion?.MatrixCopularClause : null;
+            bool matrixOwnedByCopular = copularMatrix is not null;
+            var copularMatrixOverlay = matrixOwnedByCopular ? fusion!.CopularMatrixOverlayInput : null;
+            ContextOverlayInput input = productive is not null
+                ? productive
+                : matrixOwnedByR3
+                    ? r3!.MatrixOverlayInput!
+                    : !sentenceComplete
+                        ? new ContextOverlayInput(true, true, "reading_limit_reached", [], [], [])
+                        : matrixOwnedByCopular
+                            ? copularMatrixOverlay ?? new ContextOverlayInput(false, false, null, [], [], [])
+                            : sharedMap is { Clauses.Count: > 0 } && !sharedMap.Clauses.Any(c => c.Matrix)
+                                ? new ContextOverlayInput(true, false, null, [], [], [])
+                                : ContextLanes.Calculate(analysis.Text, sentence, exactLaneWords, CanonicalKey, cancellationToken);
+            ContextSelectionOverlay? selected = ContextJointSelection.Select(input, cancellationToken);
+            ContextOverlayInput? exactDiagnostics = productive is null && sentenceComplete
+                ? ContextLanes.CalculateExactAgreement(analysis.Text, sentence, laneWords, CanonicalKey, cancellationToken,
+                    includeFiniteAgreement: !matrixOwnedByR3 && !matrixOwnedByCopular) : null;
+            TextContextRoleSelection MapRole(ContextOverlayRoleSelection role) => new((TextContextRole)role.Role,
+                role.TokenIndex, role.Start, role.Length, References(role.TokenIndex, role.AlternativeIndices), Freeze(role.EvidenceCodes))
+                { GraphReadings = GraphReferences(role.TokenIndex, role.AlternativeIndices) };
+            ContextOverlayInput? prefixDiagnostics = productive is null && sentenceComplete && !matrixOwnedByR3 && !matrixOwnedByCopular
+                ? ContextLanes.CalculateExactPronounPrefix(analysis.Text, sentence, laneWords, CanonicalKey, cancellationToken) : null;
+            var subordinate = hasComma && sentenceComplete ? ContextLanes.CalculateSubordinatePronounPrefixes(analysis.Text, sentence, analysis.Tokens,
+                laneWords, protectedSpans, firstProtected, CanonicalKey, cancellationToken) : [];
+            var clause = productive is null && !protectedSentence && !(r3?.HasOwnedClause == true) && !matrixOwnedByCopular
+                ? LocalClauseRoleLinker.Calculate(analysis, sentence, laneWords, CanonicalKey, cancellationToken) : null;
             ClauseFusionAnalyzer.MatrixSelection? selectedFusion = null;
-            if (!matrixOwnedByR3 && options.IncludeAdditionalRoleHeuristics && selected is not null && selected.SelectedPredicateTokenIndex is null &&
+            if (!matrixOwnedByR3 && !matrixOwnedByCopular && options.IncludeAdditionalRoleHeuristics && selected is not null &&
+                selected.SelectedPredicateTokenIndex is null &&
                 selected.DiagnosticPredicateTokenIndex is null && fusion?.Selection is { } promoted)
             {
                 var mergedRoles = selected.Roles
@@ -196,10 +205,31 @@ internal static class TextContextAnalyzer
             {
                 // Unsupported graph topology retains the old exact-only source scan, not a broader graph parser.
                 words = words.Select(word => word.UsesGraph ? word with { Projection = [], GraphTags = [] } : word).ToImmutableArray();
-                SyntaxRoleCalculator.Route route = selected is null ? SyntaxRoleCalculator.Route.SourceScan :
-                    selected.SelectedPredicateTokenIndex is not null ? SyntaxRoleCalculator.Route.Selected :
-                    selected.DiagnosticPredicateTokenIndex is not null ? SyntaxRoleCalculator.Route.ClosedThirdPersonMismatchPreview :
-                    SyntaxRoleCalculator.Route.Abstained;
+                var copularSyntax = copularMatrix is
+                {
+                    FiniteCompatibleWithSubject: true,
+                    SubjectRoleProven: true
+                }
+                    ? new SyntaxRoleCalculator.CopularBinding(
+                        copularMatrix.FiniteCarrierWordIndex,
+                        (copularMatrix.PredicativeCompeting
+                            ? copularMatrix.MatchingCarrierReadings
+                            : copularMatrix.MatchingFiniteReadings).ToImmutableArray(),
+                        copularMatrix.SubjectFirstWordIndex,
+                        copularMatrix.SubjectHeadWordIndex,
+                        copularMatrix.SubjectHeadReadings.ToImmutableArray(),
+                        copularMatrix.PredicativeCompeting ? -1 : copularMatrix.PredicativeWordIndex,
+                        copularMatrix.PredicativeCompeting
+                            ? ImmutableArray<int>.Empty
+                            : copularMatrix.PredicativeReadings.ToImmutableArray())
+                    : null;
+                SyntaxRoleCalculator.Route route = selected is null
+                    ? matrixOwnedByCopular && copularSyntax is null
+                        ? SyntaxRoleCalculator.Route.Abstained
+                        : SyntaxRoleCalculator.Route.SourceScan
+                    : selected.SelectedPredicateTokenIndex is not null ? SyntaxRoleCalculator.Route.Selected
+                    : selected.DiagnosticPredicateTokenIndex is not null ? SyntaxRoleCalculator.Route.ClosedThirdPersonMismatchPreview
+                    : SyntaxRoleCalculator.Route.Abstained;
                 int? predicateToken = selected?.SelectedPredicateTokenIndex ?? selected?.DiagnosticPredicateTokenIndex;
                 int predicateWord = -1;
                 for (int i = 0; i < words.Length; i++) if (words[i].TokenIndex == predicateToken) predicateWord = i;
@@ -207,27 +237,37 @@ internal static class TextContextAnalyzer
                     .Select(role => new SyntaxRoleCalculator.Support(role.TokenIndex, role.AlternativeIndices.ToImmutableArray(),
                         SyntaxRoleCalculator.Basis.TypedFeatures)).ToImmutableArray();
                 // Keep source-scan Fusion hints, or the extent of the very relation promoted above.
-                var fusionExtent = !matrixOwnedByR3 && route == SyntaxRoleCalculator.Route.SourceScan &&
+                var fusionExtent = !matrixOwnedByR3 && !matrixOwnedByCopular && route == SyntaxRoleCalculator.Route.SourceScan &&
                     (options.IncludeAdditionalRoleHeuristics || fusion?.SpecifiedPrepositionalPhrases.Count > 0)
                     ? fusion?.Selection : selectedFusion;
-                int extentPred = matrixOwnedByR3 && route == SyntaxRoleCalculator.Route.Selected
-                    ? r3!.SelectedPredicateWordIndex : fusionExtent?.PredicateWordIndex ?? -1;
-                int extentSubjFirst = matrixOwnedByR3 && route == SyntaxRoleCalculator.Route.Selected
-                    ? (r3!.SelectedSubjectFirstWordIndex >= 0
-                        ? r3.SelectedSubjectFirstWordIndex
-                        : options.IncludeAdditionalRoleHeuristics ? r3.HeuristicSvoSubjectFirstWordIndex : -1)
-                    : fusionExtent?.SubjectFirstWordIndex ?? -1;
-                int extentSubjHead = matrixOwnedByR3 && route == SyntaxRoleCalculator.Route.Selected
-                    ? (r3!.SelectedSubjectHeadWordIndex >= 0
-                        ? r3.SelectedSubjectHeadWordIndex
-                        : options.IncludeAdditionalRoleHeuristics ? r3.HeuristicSvoSubjectHeadWordIndex : -1)
-                    : fusionExtent?.SubjectWordIndex ?? -1;
+                int extentPred = copularSyntax is not null
+                    ? copularSyntax.PredicateWordIndex
+                    : matrixOwnedByR3 && route == SyntaxRoleCalculator.Route.Selected
+                        ? r3!.SelectedPredicateWordIndex : fusionExtent?.PredicateWordIndex ?? -1;
+                int extentSubjFirst = copularSyntax is not null
+                    ? copularSyntax.SubjectFirstWordIndex
+                    : matrixOwnedByR3 && route == SyntaxRoleCalculator.Route.Selected
+                        ? (r3!.SelectedSubjectFirstWordIndex >= 0
+                            ? r3.SelectedSubjectFirstWordIndex
+                            : options.IncludeAdditionalRoleHeuristics ? r3.HeuristicSvoSubjectFirstWordIndex : -1)
+                        : fusionExtent?.SubjectFirstWordIndex ?? -1;
+                int extentSubjHead = copularSyntax is not null
+                    ? copularSyntax.SubjectHeadWordIndex
+                    : matrixOwnedByR3 && route == SyntaxRoleCalculator.Route.Selected
+                        ? (r3!.SelectedSubjectHeadWordIndex >= 0
+                            ? r3.SelectedSubjectHeadWordIndex
+                            : options.IncludeAdditionalRoleHeuristics ? r3.HeuristicSvoSubjectHeadWordIndex : -1)
+                        : fusionExtent?.SubjectWordIndex ?? -1;
                 var resolution = new SyntaxRoleCalculator.Resolution(route, predicateWord, provenance)
                 {
                     SelectedRoles = route == SyntaxRoleCalculator.Route.Selected ? selected!.Roles : [],
                     FusionPredicateWordIndex = extentPred,
                     FusionSubjectFirstWordIndex = extentSubjFirst,
                     FusionSubjectWordIndex = extentSubjHead,
+                    Copular = copularSyntax,
+                    CopularPostposedSubjectFirstWordIndex = copularSyntax is null && copularMatrix is { FiniteCompatibleWithSubject: true } &&
+                        copularMatrix.SubjectFirstWordIndex > copularMatrix.FiniteCarrierWordIndex
+                        ? copularMatrix.SubjectFirstWordIndex : -1,
                     CoordinatedPredicates = fusion?.CoordinatedPredicates ?? [],
                     ImperativeClitics = options.IncludeAdditionalRoleHeuristics ? fusionExtent?.ImperativeClitics : null,
                     SpecifiedPrepositionalPhrases = fusion?.SpecifiedPrepositionalPhrases ?? [],
@@ -238,7 +278,7 @@ internal static class TextContextAnalyzer
                             role.EvidenceCodes.Contains("canonical_subject_after_governed_prefix", StringComparer.Ordinal)) is { } prefixSubject
                         ? (clause.PredicateTokenIndex, prefixSubject) : null,
                     SuppressSourceScanSubject = !matrixOwnedByR3 && route == SyntaxRoleCalculator.Route.SourceScan &&
-                        fusionExtent is { SuppressHeuristicSubject: true }
+                        (matrixOwnedByCopular || fusionExtent is { SuppressHeuristicSubject: true })
                 };
                 result = SyntaxRoleCalculator.Calculate(analysis.Text, sentence.Start, sentence.Length,
                     words, options.IncludeAdditionalRoleHeuristics, resolution, cancellationToken,
@@ -266,7 +306,8 @@ internal static class TextContextAnalyzer
             new("bounded-syntax-roles.v2", true, null, Freeze(syntaxSentences), options.IncludeAdditionalRoleHeuristics ?
                 Freeze(AdditionalGroupIds.Select((id, i) => new TextSyntaxGroupStatus(id, true, null, groupCounts[i]))) : null),
             Freeze(clauseMaps),
-            articleTargetsBySentence, nominalRepairArticles is null ? [] : nominalRepairArticles.AsReadOnly());
+            articleTargetsBySentence, nominalRepairArticles is null ? [] : nominalRepairArticles.AsReadOnly(),
+            Freeze(ownedCopularBySentence));
 
         IReadOnlyList<TextReadingReference> References(int token, IEnumerable<int> members)
         {
@@ -397,9 +438,11 @@ internal static class TextContextAnalyzer
         ct.ThrowIfCancellationRequested();
         MorphologyEvidenceProjection.View morphology = sharedMorphology ?? MorphologyEvidenceProjection.Create(analysis, ct);
         if (morphology.UnavailableReason is not null) return [];
-        var competingTails = (predicativeFrames ?? PredicativeGrammarEvidence.Bind(analysis, morphology, includeNominalReview: true, ct))
+        var resolvedFrames = predicativeFrames ?? PredicativeGrammarEvidence.Bind(analysis, morphology, includeNominalReview: true, ct);
+        var competingTails = resolvedFrames
             .Select(frame => frame.CompetingTail).OfType<NominalStructuralProjection.Binding>()
             .Select(tail => (tail.Start, tail.Length)).ToHashSet();
+        var postPredicativeFirstTokens = PredicativeGrammarEvidence.PostPredicativeSubjectFirstTokens(resolvedFrames);
         var protectedSpans = TextPredicateLinkAnalyzer.QuoteSpans(analysis.Text, ct, protectBackticks: true, protectBrackets: true);
         List<TextDiagnostic> output = [];
         int cursor = 0, previousEnd = 0, documentEnd = analysis.Text.AsSpan().TrimEnd().Length;
@@ -461,12 +504,25 @@ internal static class TextContextAnalyzer
             for (int head = words.Count - 1; head > 0; head--)
             {
                 ct.ThrowIfCancellationRequested();
+                int minWord = 0;
+                if (postPredicativeFirstTokens is not null &&
+                    postPredicativeFirstTokens.TryGetValue(words[head].OriginalIndex, out int minTok))
+                {
+                    for (int w = 0; w <= head; w++)
+                    {
+                        if (words[w].OriginalIndex == minTok)
+                        {
+                            minWord = w;
+                            break;
+                        }
+                    }
+                }
                 var binding = NominalStructuralProjection.BindHead(analysis.Text, sentence, analysis.Tokens, words, head, ct,
-                    exactContiguous: true, allowDegreeGraph: true, allowPossessiveCliticBridge: true);
+                    exactContiguous: true, allowDegreeGraph: true, allowPossessiveCliticBridge: true, minWordIndex: minWord);
                 if (binding is null || binding.Participants.Count < 2)
                 {
                     if (grammar is not null && NominalStructuralProjection.BindHead(analysis.Text, sentence,
-                        analysis.Tokens, words, head, ct) is { Participants.Count: > 1 } candidate)
+                        analysis.Tokens, words, head, ct, minWordIndex: minWord) is { Participants.Count: > 1 } candidate)
                     {
                         bool incomplete = candidate.Participants.Any(member => !member.Word.Complete ||
                             member.Word.UsesGraph || member.RoleReadings.Count == 0);
@@ -480,7 +536,7 @@ internal static class TextContextAnalyzer
                     NominalStructuralProjection.AssessPartition(analysis.Text, words, head, binding.Head.WordIndex, ct) !=
                         NominalStructuralProjection.Partition.None ||
                     ClassifierCompoundHead(binding);
-                bool catalogCompeting = (grammar is not null || openScope) && (competing || CoordinatedAlternative(binding));
+                bool catalogCompeting = (grammar is not null || openScope) && (competing || CoordinatedAlternative(binding, minWord));
                 if (catalogCompeting) grammar?.Add(new(binding,
                     NominalStructuralProjection.Measure(binding, ct), "competing_nominal_construction"));
                 if ((!terminal && (!openScope || catalogCompeting)) || competing)
@@ -606,10 +662,10 @@ internal static class TextContextAnalyzer
                     sentenceInitialFirst: binding.Participants[0].WordIndex == 0) is { } outerPhrase &&
                     outerPhrase.Heads.Any(h => h.Attributes.All(rows => rows.Length > 0));
             }
-            bool CoordinatedAlternative(NominalStructuralProjection.Binding binding)
+            bool CoordinatedAlternative(NominalStructuralProjection.Binding binding, int minWordIndex)
             {
                 int last = binding.Head.WordIndex;
-                if (NominalStructuralProjection.BindHead(analysis.Text, sentence, analysis.Tokens, words, last, ct)
+                if (NominalStructuralProjection.BindHead(analysis.Text, sentence, analysis.Tokens, words, last, ct, minWordIndex: minWordIndex)
                     is { } wide && wide.Bridges.Any(bridge => bridge.Kind != NominalStructuralProjection.BridgeKind.Whitespace))
                     return true;
 

@@ -20,13 +20,18 @@ internal static class PredicativeGrammarEvidence
         ControllerBinding? Controller = null, IReadOnlyList<TextReadingReference>? Bridges = null,
         NominalStructuralProjection.Binding? CompetingTail = null)
     {
+        internal bool SuppressDirectPredicativeDiagnostic { get; init; }
         internal bool Competing => Controller?.Competing == true || Dependents.Any(part => part.Competing);
-        internal int GroupStart => Math.Min(Finite.Token.Start, Dependents[0].Word.Token.Start);
+        internal int GroupStart => Math.Min(Finite.Token.Start, Dependents.Min(part => part.Word.Token.Start));
         internal int Start => Math.Min(Controller?.Address?.Token.Start ?? GroupStart,
             Math.Min(Controller?.Phrase?.Start ?? Controller?.Head.Token.Start ?? GroupStart, GroupStart));
-        internal int End => Math.Max(Controller?.Address is { } address ? address.Token.Start + address.Token.Length : GroupStart,
-            Math.Max(Finite.Token.Start + Finite.Token.Length,
-                Dependents[^1].Word.Token.Start + Dependents[^1].Word.Token.Length));
+        internal int End => Math.Max(
+            Controller?.Address is { } address ? address.Token.Start + address.Token.Length : 0,
+            Math.Max(
+                Controller?.Phrase is { } phrase ? phrase.Start + phrase.Length
+                    : Controller?.Head is { } head ? head.Token.Start + head.Token.Length : 0,
+                Math.Max(Finite.Token.Start + Finite.Token.Length,
+                    Dependents.Max(part => part.Word.Token.Start + part.Word.Token.Length))));
     }
 
     private sealed record Relation(string Rule, string Code, Word Anchor, int[] AnchorRows, Word Target, int[] TargetRows,
@@ -40,8 +45,25 @@ internal static class PredicativeGrammarEvidence
              NominalGrammarRules.PassiveParticipleId or NominalGrammarRules.AnalyticFiniteId or
              NominalGrammarRules.ActiveControllerId or NominalGrammarRules.AuxiliaryParticipleId);
 
+    internal static Dictionary<int, int>? PostPredicativeSubjectFirstTokens(IReadOnlyList<Frame> frames)
+    {
+        Dictionary<int, int>? map = null;
+        foreach (Frame frame in frames)
+        {
+            if (!frame.Competing &&
+                frame.Controller?.Phrase is { } ctrlPhrase &&
+                frame.Dependents.Any(d => d.Kind == DependentKind.Adjective &&
+                                          d.Word.Token.Start < ctrlPhrase.Start))
+            {
+                (map ??= [])[ctrlPhrase.Head.Word.OriginalIndex] = ctrlPhrase.Participants[0].Word.OriginalIndex;
+            }
+        }
+        return map;
+    }
+
     internal static IReadOnlyList<Frame> Bind(TextAnalysis analysis, MorphologyEvidenceProjection.View morphology,
-        bool includeNominalReview, CancellationToken ct, IReadOnlyList<SentenceClauseMap?>? sharedClauseMaps = null)
+        bool includeNominalReview, CancellationToken ct, IReadOnlyList<SentenceClauseMap?>? sharedClauseMaps = null,
+        IReadOnlyList<IReadOnlyList<ClauseFusionAnalyzer.CopularAdjectiveClause>>? precomputedCopularClauses = null)
     {
         if (morphology.UnavailableReason is not null) return [];
         var protectedSpans = TextPredicateLinkAnalyzer.QuoteSpans(analysis.Text, ct, protectBackticks: true, protectBrackets: true);
@@ -54,6 +76,19 @@ internal static class PredicativeGrammarEvidence
             SentenceClauseMap clauseMap = sharedClauseMaps is not null && sIdx < sharedClauseMaps.Count && sharedClauseMaps[sIdx] is { } cachedMap
                 ? cachedMap
                 : SentenceClauseMap.Create(analysis, sentence, words, protectedSpans, ct);
+            IReadOnlyList<ClauseFusionAnalyzer.CopularAdjectiveClause> ownedCopular =
+                precomputedCopularClauses is not null && sIdx < precomputedCopularClauses.Count
+                    ? precomputedCopularClauses[sIdx]
+                    : ClauseFusionAnalyzer.DiscoverCopularAdjectiveClauses(clauseMap, ct);
+            HashSet<int>? ownedCopularWords = null;
+            foreach (ClauseFusionAnalyzer.CopularAdjectiveClause owned in ownedCopular)
+            {
+                ownedCopularWords ??= [];
+                ownedCopularWords.Add(owned.FiniteCarrierWordIndex);
+                if (owned.IsConditional && owned.ConditionalParticipleWordIndex >= 0)
+                    ownedCopularWords.Add(owned.ConditionalParticipleWordIndex);
+                frames.Add(ProjectOwnedCopularFrame(words, owned));
+            }
             bool[] peripheral = clauseMap.Peripheral;
             int coreStart = 0;
             while (coreStart < words.Count && peripheral[coreStart]) coreStart++;
@@ -66,7 +101,7 @@ internal static class PredicativeGrammarEvidence
                 if (peripheral[i]) continue;
                 Word left = words[i], right = words[i + 1];
                 int rightEnd = right.Token.Start + right.Token.Length;
-                if (Exact(left) && left.Readings.Any(TextPredicateLinkAnalyzer.CopularCarrier))
+                if (ownedCopularWords?.Contains(i) != true && Exact(left) && left.Readings.Any(TextPredicateLinkAnalyzer.CopularCarrier))
                 {
                     int j = i + 1;
                     List<TextReadingReference>? postAuxBridges = null;
@@ -156,12 +191,13 @@ internal static class PredicativeGrammarEvidence
                         }
                     }
                 }
-                if (!peripheral[i + 1] && Exact(left) && Exact(right) && !Protected(left.Token.Start, rightEnd) && Horizontal(i, i + 1))
+                if (ownedCopularWords?.Contains(i) != true && ownedCopularWords?.Contains(i + 1) != true &&
+                    !peripheral[i + 1] && Exact(left) && Exact(right) && !Protected(left.Token.Start, rightEnd) && Horizontal(i, i + 1))
                 {
                     if (BindPair(right, left, active: true) is { } reversed)
                         frames.Add(WithAddress(Extend(reversed with { Controller = Prefix(i, rightEnd, allowClitic: true) }, i + 2)));
                 }
-                if (Exact(left) && left.Readings.Any(TextPredicateLinkAnalyzer.CopularCarrier) && Nominal(i) is { } nominal)
+                if (ownedCopularWords?.Contains(i) != true && Exact(left) && left.Readings.Any(TextPredicateLinkAnalyzer.CopularCarrier) && Nominal(i) is { } nominal)
                     frames.Add(WithAddress(nominal));
             }
             if (includeNominalReview && coreStart <= coreLast)
@@ -801,10 +837,48 @@ internal static class PredicativeGrammarEvidence
         }
     }
 
+    private static Frame ProjectOwnedCopularFrame(
+        IReadOnlyList<Word> words,
+        ClauseFusionAnalyzer.CopularAdjectiveClause owned)
+    {
+        Word finite = words[owned.FiniteCarrierWordIndex];
+        Word subjHead = words[owned.SubjectHeadWordIndex];
+        var controller = new ControllerBinding(
+            subjHead,
+            owned.SubjectHeadReadings,
+            owned.SubjectCompeting,
+            Phrase: owned.SubjectPhrase);
+        var adjective = new Dependent(
+            words[owned.PredicativeWordIndex],
+            owned.PredicativeReadings,
+            DependentKind.Adjective,
+            owned.PredicativeCompeting);
+        IReadOnlyList<Dependent> dependents = owned.IsConditional
+            ? Array.AsReadOnly(new[]
+            {
+                new Dependent(
+                    words[owned.ConditionalParticipleWordIndex],
+                    owned.ConditionalParticipleReadings,
+                    DependentKind.ActiveParticiple,
+                    owned.ConditionalParticipleCompeting),
+                adjective
+            })
+            : Array.AsReadOnly(new[] { adjective });
+        int[] finiteRows = owned.MatchingFiniteReadings.Length > 0
+            ? owned.MatchingFiniteReadings
+            : owned.CopulaFiniteReadings;
+        return new Frame(finite, finiteRows, dependents, controller)
+        {
+            SuppressDirectPredicativeDiagnostic = owned.IsConditional || owned.IsInvertedOrSpacedSimple
+        };
+    }
+
     internal static IEnumerable<TextDiagnostic> Diagnostics(Frame frame)
     {
         foreach (var relation in Relations(frame))
         {
+            if (frame.SuppressDirectPredicativeDiagnostic && relation.Rule == NominalGrammarRules.CopularAdjectiveId)
+                continue;
             if (relation.Competing || Assessment(relation) != TextGrammarAssessment.Mismatch) continue;
             var supports = References(frame.Finite, frame.FiniteRows).Concat(DependentSupports());
             if (relation.UsesController && frame.Controller is { } subject)

@@ -35,6 +35,14 @@ internal static class SyntaxRoleCalculator
         internal bool UsesGraph => !GraphTags.IsDefaultOrEmpty;
     }
     internal sealed record Support(int TokenIndex, ImmutableArray<int> ReadingIndices, Basis Basis);
+    internal sealed record CopularBinding(
+        int PredicateWordIndex,
+        ImmutableArray<int> CarrierReadingIndices,
+        int SubjectFirstWordIndex,
+        int SubjectHeadWordIndex,
+        ImmutableArray<int> SubjectReadingIndices,
+        int PredicativeWordIndex,
+        ImmutableArray<int> PredicativeReadingIndices);
     internal sealed record Resolution(Route Route, int PredicateWordIndex, ImmutableArray<Support> Provenance)
     {
         internal IReadOnlyList<ContextOverlayRoleSelection> SelectedRoles { get; init; } = [];
@@ -42,6 +50,8 @@ internal static class SyntaxRoleCalculator
         internal int FusionPredicateWordIndex { get; init; } = -1;
         internal int FusionSubjectFirstWordIndex { get; init; } = -1;
         internal int FusionSubjectWordIndex { get; init; } = -1;
+        internal CopularBinding? Copular { get; init; }
+        internal int CopularPostposedSubjectFirstWordIndex { get; init; } = -1;
         internal IReadOnlyList<VerbalComplex> CoordinatedPredicates { get; init; } = [];
         internal CliticCluster? ImperativeClitics { get; init; }
         internal bool SuppressSourceScanSubject { get; init; }
@@ -171,7 +181,12 @@ internal static class SyntaxRoleCalculator
         }
         else if (resolution.Route == Route.SourceScan)
         {
-            if (Valid(resolution.FusionPredicateWordIndex) &&
+            if (resolution.Copular is { } copPred)
+            {
+                predicate = Valid(copPred.PredicateWordIndex) && !copPred.CarrierReadingIndices.IsEmpty
+                    ? copPred.PredicateWordIndex : -1;
+            }
+            else if (Valid(resolution.FusionPredicateWordIndex) &&
                 (Predicate(resolution.FusionPredicateWordIndex) || Impersonal(resolution.FusionPredicateWordIndex)))
             {
                 predicate = resolution.FusionPredicateWordIndex;
@@ -211,7 +226,10 @@ internal static class SyntaxRoleCalculator
             if (selectedPredicate is null)
                 throw new ArgumentException("Selected relation needs a bound predicate.");
         }
-        Support predicateSupport = selectedPredicate ?? PredicateRef(p);
+        Support predicateSupport = selectedPredicate ??
+            (resolution.Copular is { } copCarrier && copCarrier.PredicateWordIndex == p && !copCarrier.CarrierReadingIndices.IsEmpty
+                ? new(words[p].TokenIndex, copCarrier.CarrierReadingIndices, Basis.TypedFeatures)
+                : PredicateRef(p));
         ImmutableArray<Support> predicateContext = resolution.Provenance;
         if (Impersonal(p)) predicateContext = predicateContext.AddRange(ImpersonalContext(p));
         Emit(Role.Predicate, Impersonal(p) ? Rule.ImpersonalDoshya : Rule.BasicPredicate,
@@ -278,6 +296,25 @@ internal static class SyntaxRoleCalculator
                 Emit(Role.Subject, Rule.BasicSubject, first, end, targets.ToImmutable(),
                     end < p && Chain(end, p) ? BoundaryContext(end, p, predicateSupport) : [predicateSupport]);
                 subjectBefore = end < p;
+                postNominalHandled = first > p;
+            }
+        }
+        else if (resolution.Route == Route.SourceScan && resolution.Copular is { } copSubj)
+        {
+            if (copSubj.PredicateWordIndex == p && Valid(copSubj.SubjectHeadWordIndex) &&
+                copSubj.SubjectHeadWordIndex != p && !copSubj.SubjectReadingIndices.IsEmpty)
+            {
+                int head = copSubj.SubjectHeadWordIndex;
+                int first = Valid(copSubj.SubjectFirstWordIndex) && copSubj.SubjectFirstWordIndex <= head &&
+                    !(copSubj.SubjectFirstWordIndex <= p && p < head)
+                    ? copSubj.SubjectFirstWordIndex : head;
+                var targets = ImmutableArray.CreateBuilder<Support>(head - first + 1);
+                for (int i = first; i < head; i++)
+                    targets.Add(words[i].Projection.Length == 0 && !WeakTitle(i) ? Surface(i) : NominalRef(i));
+                targets.Add(new(words[head].TokenIndex, copSubj.SubjectReadingIndices, Basis.TypedFeatures));
+                Emit(Role.Subject, Rule.BasicSubject, first, head, targets.ToImmutable(),
+                    head < p && Chain(head, p) ? BoundaryContext(head, p, predicateSupport) : [predicateSupport]);
+                subjectBefore = head < p;
                 postNominalHandled = first > p;
             }
         }
@@ -420,6 +457,21 @@ internal static class SyntaxRoleCalculator
         {
             objectStart++;
             postNominalHandled = false;
+        }
+        if (resolution.Copular is { } copComplement && copComplement.PredicateWordIndex == p)
+        {
+            if (Valid(copComplement.PredicativeWordIndex) && !copComplement.PredicativeReadingIndices.IsEmpty)
+            {
+                int predIdx = copComplement.PredicativeWordIndex;
+                Emit(Role.Complement, Rule.BasicComplement, predIdx, predIdx,
+                    [new(words[predIdx].TokenIndex, copComplement.PredicativeReadingIndices, Basis.TypedFeatures)],
+                    [predicateSupport]);
+            }
+            postNominalHandled = true;
+        }
+        else if (resolution.CopularPostposedSubjectFirstWordIndex > p)
+        {
+            postNominalHandled = true;
         }
         if (!postNominalHandled)
         {

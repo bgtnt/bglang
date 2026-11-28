@@ -387,10 +387,6 @@ public sealed class BulgarianLanguageSession : IDisposable
                 analysis.Diagnostics.Concat(predicates.Diagnostics).OrderBy(d => d.Start).ThenBy(d => d.Length)
                     .ThenBy(d => d.Code, StringComparer.Ordinal).ToArray())
         };
-        if (contextOptions.IncludeNominalConstructions) analysis = analysis with
-        {
-            NominalConstructions = TextNominalConstructionAnalyzer.Calculate(analysis, morphology, spellingCache, cancellationToken)
-        };
         analysis = analysis with { Spelling = TextSpellingAnalyzer.WithContext(analysis, morphology, cancellationToken) };
         Dictionary<string, BulgarianStressLookup.ExactInventory>? frameOwners = null;
         Dictionary<int, OwnerVerbValency>? valencyMemo = null;
@@ -484,14 +480,20 @@ public sealed class BulgarianLanguageSession : IDisposable
             counterpartMemo.Add(surface, captured);
             return captured;
         }
-        var (context, syntax, clauseMaps, articleTargets, nominalRepairArticles) =
+        var (context, syntax, clauseMaps, articleTargets, nominalRepairArticles, ownedCopularBySentence) =
             TextContextAnalyzer.CalculateWithArtifacts(analysis, contextOptions, cancellationToken, morphology,
                 _verbFrames, _postverbalDirectObjectMaxRatio, DirectObjectFrame, ExactCounterpart, VerbAuthority);
         TextContinuationEvidence? continuation = contextOptions.Continuation is { } requested
             ? TextContinuationAnalyzer.Calculate(analysis, morphology, package.Lexicon, requested, cancellationToken) : null;
         IReadOnlyList<TextDiagnostic> graphDiagnostics = TextContextAnalyzer.GraphAgreementDiagnostics(
             context, cancellationToken, analysis.Diagnostics);
-        var predicative = PredicativeGrammarEvidence.Bind(analysis, morphology, includeNominalReview: true, cancellationToken, sharedClauseMaps: clauseMaps);
+        var predicative = PredicativeGrammarEvidence.Bind(analysis, morphology, includeNominalReview: true, cancellationToken,
+            sharedClauseMaps: clauseMaps, precomputedCopularClauses: ownedCopularBySentence);
+        if (contextOptions.IncludeNominalConstructions) analysis = analysis with
+        {
+            NominalConstructions = TextNominalConstructionAnalyzer.Calculate(
+                analysis, morphology, spellingCache, cancellationToken, predicativeFrames: predicative)
+        };
         List<NominalGrammarRules.AttributeMatch>? attributeGrammar = contextOptions.IncludeGrammarEvidence ? [] : null;
         List<TextGrammarMatch>? numeralGrammar = contextOptions.IncludeGrammarEvidence ? [] : null;
         IReadOnlyList<TextDiagnostic> localAttributeDiagnostics =

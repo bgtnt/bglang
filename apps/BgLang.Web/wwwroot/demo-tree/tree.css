@@ -224,7 +224,8 @@ button:focus-visible,a:focus-visible,select:focus-visible,textarea:focus-visible
 .workshop input { max-width:100%; font:inherit; padding:.35rem; }
 .workshop pre { max-height:22rem; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
 .workshop section,.workshop article { margin-top:.6rem; overflow-wrap:anywhere; }
-.workshop form { display:grid; gap:.5rem; justify-items:start; }
+.workshop form { display:grid; grid-template-columns:minmax(0,1fr); gap:.5rem; justify-items:start; }
+.workshop form > * { min-width:0; max-width:100%; }
 .workshop textarea { font:inherit; }
 .marked-text { white-space:pre-wrap; }
 .note,.completion-note { font-size:.85rem; color:var(--muted); margin:.5rem 0; }

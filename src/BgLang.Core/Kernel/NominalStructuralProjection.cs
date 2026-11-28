@@ -51,19 +51,20 @@ internal static class NominalStructuralProjection
     // No all-head/all-boundary search, agreement test, article filter, or reading Cartesian product.
     internal static Binding? BindHead(string text, SentenceSpan sentence, IReadOnlyList<TokenAnalysis> sourceTokens,
         IReadOnlyList<ContextLanes.TokenView> words, int headWordIndex, CancellationToken ct, bool exactContiguous = false,
-        bool allowDegreeGraph = false, bool allowPossessiveCliticBridge = false, bool allowArticledDeterminer = false)
+        bool allowDegreeGraph = false, bool allowPossessiveCliticBridge = false, bool allowArticledDeterminer = false,
+        int minWordIndex = 0)
     {
         ct.ThrowIfCancellationRequested();
         if (sentence.Start < 0 || sentence.Length < 0 || (long)sentence.Start + sentence.Length > text.Length)
             throw new ArgumentException("Nominal sentence is outside original UTF16 source.");
-        if ((uint)headWordIndex >= (uint)words.Count) return null;
+        if (minWordIndex < 0 || (uint)headWordIndex >= (uint)words.Count || headWordIndex < minWordIndex) return null;
         Member? head = MemberAt(headWordIndex, ContextLanes.Category.Noun, MorphologicalPartOfSpeech.Noun);
         if (head is null) return null;
         List<Member> reversed = [head];
         List<Bridge> bridges = [];
         List<Member> adverbials = [];
         int current = headWordIndex;
-        while (current > 0)
+        while (current > minWordIndex)
         {
             ct.ThrowIfCancellationRequested();
             if (reversed.Count > 1 && Whitespace(words[current - 1], words[current]) &&
@@ -90,7 +91,7 @@ internal static class NominalStructuralProjection
                 reversed.Add(previous); bridges.Add(bridge); current--; continue;
             }
             // и only joins two actual possible modifiers, never modifier-to-head or noun-to-noun.
-            if (!exactContiguous && reversed.Count > 1 && current > 1 && Conjunction(current - 1) is { } witnesses)
+            if (!exactContiguous && reversed.Count > 1 && current > minWordIndex + 1 && Conjunction(current - 1) is { } witnesses)
             {
                 previous = MemberAt(current - 2, ContextLanes.Category.Adjective, MorphologicalPartOfSpeech.Adjective);
                 ContextLanes.TokenView conjunction = words[current - 1];
@@ -102,7 +103,7 @@ internal static class NominalStructuralProjection
                     reversed.Add(previous); current -= 2; continue;
                 }
             }
-            if (allowPossessiveCliticBridge && current == reversed[^1].WordIndex && current >= 2 &&
+            if (allowPossessiveCliticBridge && current == reversed[^1].WordIndex && current >= minWordIndex + 2 &&
                 ContextEvidenceGuards.IsPossessiveBridgeClitic(words[current - 1].CanonicalText) &&
                 words[current - 1].Complete && !words[current - 1].UsesGraph && words[current - 1].Readings.Count > 0 &&
                 Whitespace(words[current - 1], words[current]) &&
@@ -135,7 +136,7 @@ internal static class NominalStructuralProjection
             }
             break;
         }
-        if (current > 0 && DeterminerAt(current - 1) is { } determiner && Whitespace(determiner.Word, words[current]))
+        if (current > minWordIndex && DeterminerAt(current - 1) is { } determiner && Whitespace(determiner.Word, words[current]))
         {
             int from = determiner.Word.Token.Start + determiner.Word.Token.Length;
             bridges.Add(new(BridgeKind.Whitespace, from, reversed[^1].Word.Token.Start - from, null));
@@ -152,7 +153,7 @@ internal static class NominalStructuralProjection
         {
             ContextLanes.TokenView word = words[index];
             RequireOriginal(word);
-            bool precededByDefAdj = index >= 1 && Whitespace(words[index - 1], word) &&
+            bool precededByDefAdj = index > minWordIndex && Whitespace(words[index - 1], word) &&
                 HasArticledModifierReading(words[index - 1]);
             if (!ContextEvidenceGuards.IsAdverbialSpecifierCandidate(word, index == 0, precededByDefAdj))
                 return null;
@@ -188,7 +189,7 @@ internal static class NominalStructuralProjection
             ContextLanes.TokenView word = words[index];
             RequireOriginal(word);
             if (!word.Complete || word.UsesGraph || word.Readings.Count == 0 ||
-                index > 0 && Whitespace(words[index - 1], word) && words[index - 1].Readings.Any(r =>
+                index > minWordIndex && Whitespace(words[index - 1], word) && words[index - 1].Readings.Any(r =>
                     r.Category is ContextLanes.Category.Adjective or ContextLanes.Category.Number ||
                     r.Features.PartOfSpeech == MorphologicalPartOfSpeech.Numeral))
                 return null;
@@ -274,9 +275,9 @@ internal static class NominalStructuralProjection
                 if (index + 1 < words.Count && Whitespace(word, words[index + 1]) && IsUnambiguousFiniteVerbWord(words[index + 1]))
                     return true;
                 int cur = index;
-                while (cur > 0 && Whitespace(words[cur - 1], words[cur]) && HasAdnominalModifierReading(words[cur - 1]))
+                while (cur > minWordIndex && Whitespace(words[cur - 1], words[cur]) && HasAdnominalModifierReading(words[cur - 1]))
                     cur--;
-                return cur < index && cur > 0 && Whitespace(words[cur - 1], words[cur]) &&
+                return cur < index && cur > minWordIndex && Whitespace(words[cur - 1], words[cur]) &&
                     !(cur == index - 1 && words[cur].CanonicalText is "това" or "онова") &&
                     ContextEvidenceGuards.IsExactAdposition(words[cur - 1]);
             }
@@ -284,7 +285,7 @@ internal static class NominalStructuralProjection
             {
                 if (!HasAdnominalModifierReading(word)) return false;
                 int cur = index;
-                while (cur > 0 && Whitespace(words[cur - 1], words[cur]))
+                while (cur > minWordIndex && Whitespace(words[cur - 1], words[cur]))
                 {
                     if (ContextEvidenceGuards.IsExactAdposition(words[cur - 1]))
                         return true;
@@ -454,7 +455,8 @@ internal static class NominalStructuralProjection
     // A definite adjective can head a separate nominal expression. Preserve a
     // compatible clause partition instead of treating the adjacency as one phrase.
     internal static Partition AssessPartition(string text, IReadOnlyList<ContextLanes.TokenView> words,
-        int first, int head, CancellationToken ct)
+        int first, int head, CancellationToken ct,
+        int boundCarrierWordIndex = -1, IReadOnlyList<int>? boundCarrierReadings = null)
     {
         ct.ThrowIfCancellationRequested();
         if (first >= head || !Exact(words[first]) || !Exact(words[head])) return Partition.None;
@@ -657,33 +659,44 @@ internal static class NominalStructuralProjection
                 ct.ThrowIfCancellationRequested();
                 ContextLanes.TokenView word = words[at];
                 if (!Exact(word) || !Adjacent(Math.Min(previous, at), Math.Max(previous, at))) return;
-                var finite = word.Readings.Where(row => row.Features.VerbForm == MorphologicalVerbForm.Finite &&
-                    ContextEvidenceGuards.IsPersonalPredicate(row.Features)).ToArray();
-                if (finite.Length > 0)
+                bool isBoundCarrier = at == boundCarrierWordIndex && boundCarrierReadings is not null;
+                ContextLanes.ReadingView[] finite = at == boundCarrierWordIndex && boundCarrierReadings is { } carrierRows
+                    ? carrierRows
+                        .Where(r => (uint)r < (uint)word.Readings.Count &&
+                                    word.Readings[r].Features.VerbForm == MorphologicalVerbForm.Finite &&
+                                    ContextEvidenceGuards.IsPersonalPredicate(word.Readings[r].Features))
+                        .Select(r => word.Readings[r])
+                        .ToArray()
+                    : word.Readings.Where(row => row.Features.VerbForm == MorphologicalVerbForm.Finite &&
+                        ContextEvidenceGuards.IsPersonalPredicate(row.Features)).ToArray();
+                if (isBoundCarrier || finite.Length > 0)
                 {
-                    bool preverbalSe = step < 0 && at > 0 && Adjacent(at - 1, at) &&
-                        words[at - 1].CanonicalText == "се" && Exact(words[at - 1]) &&
-                        words[at - 1].Readings.All(row =>
-                            row.Features.PartOfSpeech == MorphologicalPartOfSpeech.Particle && Clean(row.Features));
-                    int tail = Math.Max(at, head) + 1;
-                    // Only a fully accounted adverbial tail proves an available
-                    // object position. A later nominal or a PP leaves it unassessed,
-                    // unless an ungoverned postverbal direct-object NP already occupies that slot.
-                    bool clearTail = true;
-                    for (int i = tail; i < words.Count; i++)
+                    if (finite.Length > 0)
                     {
-                        ct.ThrowIfCancellationRequested();
-                        if (!Adjacent(i - 1, i) || !AdverbBranch(words[i]))
+                        bool preverbalSe = step < 0 && at > 0 && Adjacent(at - 1, at) &&
+                            words[at - 1].CanonicalText == "се" && Exact(words[at - 1]) &&
+                            words[at - 1].Readings.All(row =>
+                                row.Features.PartOfSpeech == MorphologicalPartOfSpeech.Particle && Clean(row.Features));
+                        int tail = Math.Max(at, head) + 1;
+                        // Only a fully accounted adverbial tail proves an available
+                        // object position. A later nominal or a PP leaves it unassessed,
+                        // unless an ungoverned postverbal direct-object NP already occupies that slot.
+                        bool clearTail = true;
+                        for (int i = tail; i < words.Count; i++)
                         {
-                            clearTail = false;
-                            break;
+                            ct.ThrowIfCancellationRequested();
+                            if (!Adjacent(i - 1, i) || !AdverbBranch(words[i]))
+                            {
+                                clearTail = false;
+                                break;
+                            }
                         }
-                    }
-                    bool occupiedObjectTail = !clearTail && step > 0 && objects.Length == 0 && StartsDirectObjectPhrase(tail);
-                    foreach (var row in finite)
-                    {
-                        bool occupiedSubjectLeft = step < 0 && HasPreverbalSubjectCarrier(at, row.Features);
-                        carriers.Add((row, objects, clearTail, occupiedObjectTail, step < 0, occupiedSubjectLeft, reflexiveSe || preverbalSe));
+                        bool occupiedObjectTail = !clearTail && step > 0 && objects.Length == 0 && StartsDirectObjectPhrase(tail);
+                        foreach (var row in finite)
+                        {
+                            bool occupiedSubjectLeft = step < 0 && HasPreverbalSubjectCarrier(at, row.Features);
+                            carriers.Add((row, objects, clearTail, occupiedObjectTail, step < 0, occupiedSubjectLeft, reflexiveSe || preverbalSe));
+                        }
                     }
                     return;
                 }

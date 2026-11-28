@@ -21,20 +21,22 @@
 
 Изтегленият пакет може да се използва изцяло офлайн. След стартиране на `BgLang.Web` редакторът обработва текста на вашата машина. Отворете `http://127.0.0.1:5070/` за демото или `http://127.0.0.1:5070/docs` за справката.
 
-## Изтегляне и подготовка (`v0.2.0-alpha.6`)
+При поддържаните конструкции със „съм“ и „бих + бил“ разборът и проверката за съгласуване работят и при разместен словоред. Например „Интересен е новата книга.“ и „Биха били готов новите деца.“ получават предупреждение върху несъгласуваното прилагателно. Схемата, именната група и предложението използват едни и същи оригинални опори. [Промени и граници на Alpha 7](packaging/RELEASE-CANDIDATE.md#промени-в-v020-alpha7)
+
+## Изтегляне и подготовка (`v0.2.0-alpha.7`)
 
 Изисква се **.NET SDK 10.0.403** (зададен в [`global.json`](global.json)) и PowerShell 7 за скриптованите стъпки.
 
-1. Изтеглете от страницата на изданието [`v0.2.0-alpha.6`](https://github.com/bgtnt/bglang/releases/tag/v0.2.0-alpha.6) (prerelease):
-   - [`bglang-v0.2.0-alpha.6-source.zip`](https://github.com/bgtnt/bglang/releases/download/v0.2.0-alpha.6/bglang-v0.2.0-alpha.6-source.zip) — публичният изходен код;
-   - [`bglang-v0.2.0-alpha.6-runtime.zip`](https://github.com/bgtnt/bglang/releases/download/v0.2.0-alpha.6/bglang-v0.2.0-alpha.6-runtime.zip) — готовият пакет с езикови данни (`CurrentGraphStress`, `bglang-neutral:9e9a4f441f679542`);
-   - [`SHA256SUMS`](https://github.com/bgtnt/bglang/releases/download/v0.2.0-alpha.6/SHA256SUMS) — контролни суми на архивите.
-   - *(По избор)* [`bglang-v0.2.0-alpha.6-inputs.zip`](https://github.com/bgtnt/bglang/releases/download/v0.2.0-alpha.6/bglang-v0.2.0-alpha.6-inputs.zip) е нужен **само** за независимо пълно преизграждане на пакета с данни (вж. [ръководството за възпроизвеждане](packaging/RELEASE-CANDIDATE.md)); за стандартна употреба готовият `runtime.zip` е достатъчен.
+1. Изтеглете от страницата на изданието [`v0.2.0-alpha.7`](https://github.com/bgtnt/bglang/releases/tag/v0.2.0-alpha.7) (prerelease):
+   - [`bglang-v0.2.0-alpha.7-source.zip`](https://github.com/bgtnt/bglang/releases/download/v0.2.0-alpha.7/bglang-v0.2.0-alpha.7-source.zip) — публичният изходен код;
+   - [`bglang-v0.2.0-alpha.7-runtime.zip`](https://github.com/bgtnt/bglang/releases/download/v0.2.0-alpha.7/bglang-v0.2.0-alpha.7-runtime.zip) — готовият пакет с езикови данни (`CurrentGraphStress`, `bglang-neutral:9e9a4f441f679542`);
+   - [`SHA256SUMS`](https://github.com/bgtnt/bglang/releases/download/v0.2.0-alpha.7/SHA256SUMS) — контролни суми на архивите.
+   - *(По избор)* [`bglang-v0.2.0-alpha.7-inputs.zip`](https://github.com/bgtnt/bglang/releases/download/v0.2.0-alpha.7/bglang-v0.2.0-alpha.7-inputs.zip) е нужен **само** за независимо пълно преизграждане на пакета с данни (вж. [ръководството за възпроизвеждане](packaging/RELEASE-CANDIDATE.md)); за стандартна употреба готовият `runtime.zip` е достатъчен.
 2. Проверете SHA-256 контролните суми спрямо `SHA256SUMS`:
    ```powershell
-   Get-FileHash bglang-v0.2.0-alpha.6-source.zip, bglang-v0.2.0-alpha.6-runtime.zip -Algorithm SHA256
+   Get-FileHash bglang-v0.2.0-alpha.7-source.zip, bglang-v0.2.0-alpha.7-runtime.zip -Algorithm SHA256
    ```
-3. Разархивирайте `bglang-v0.2.0-alpha.6-source.zip` в нова папка (напр. `bglang`), а четирите файла от `bglang-v0.2.0-alpha.6-runtime.zip` — в нейната подпапка `./runtime`, така че вътре да се намират:
+3. Разархивирайте `bglang-v0.2.0-alpha.7-source.zip` в нова папка (напр. `bglang`), а четирите файла от `bglang-v0.2.0-alpha.7-runtime.zip` — в нейната подпапка `./runtime`, така че вътре да се намират:
    - `runtime/manifest.json` (SHA-256 `9db1df176daea9b703ebbf42022c7b1b871f2daecaa5d9178e0b788408f2e853`);
    - `runtime/lexicon.v3.jsonl`;
    - `runtime/word-formation.v0.json`;
@@ -47,7 +49,7 @@
 ```powershell
 $env:BgLang__ManifestPath = (Resolve-Path './runtime/manifest.json').Path
 $env:BgLang__ManifestSha256 = '9db1df176daea9b703ebbf42022c7b1b871f2daecaa5d9178e0b788408f2e853'
-dotnet run --project apps/BgLang.Web/BgLang.Web.csproj -c Release -p:Version=0.2.0-alpha.6 -p:InformationalVersion=v0.2.0-alpha.6
+dotnet run --project apps/BgLang.Web/BgLang.Web.csproj -c Release -p:Version=0.2.0-alpha.7 -p:InformationalVersion=v0.2.0-alpha.7
 ```
 
 След стартиране отворете [локалното демо](http://127.0.0.1:5070/). Постоянният вход е `/`. Адресите `/demo`, `/demo-lab`, `/demo-tree` и `/demo-tree/index.html` отварят същия редактор. Докато пишете, редакторът оцветява думите и показва връзките и проверките за текущото изречение. Изберете дума в текста или схемата за прочити, форми и предложения за поправка. Можете също да видите текста с ударения, да поискате продължение с Ctrl+Space или да потърсите срещания по лема. В „Много ви моля, успокойте се и ми се доверете.“ можете да изберете „се“ или „ми“ и да проследите връзката към съответния глагол. При „Аз чета и пишем.“ редакторът маркира „пишем“ и обяснява защо формата не се съгласува с „аз“, ако двете сказуеми имат общ подлог. За операциите и форматите вижте [локалната API справка](http://127.0.0.1:5070/docs).
@@ -129,7 +131,7 @@ Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:5070/api/v2/analyze-text' 
 
 Следваща задача за пунктуацията е корпусна проверка на границите на подчинени изречения и на крайния знак при пряк и косвен въпрос. За „Учителят каза че е умен.“ сегашната проверка дава кандидат пред „че“. При „Учителят каза, че е умен.“ кандидатът отпада. Задачата включва тестове чрез премахване, добавяне и подмяна на един знак, правилни контроли като „Готов ли е?“ и „Той попита дали е готов.“, както и проверка на позицията и предложението в API и демото.
 
-- **Предварително издание (`v0.2.0-alpha.6`):** това е алфа prerelease и договорите/покритието продължават да се развиват.
+- **Предварително издание (`v0.2.0-alpha.7`):** това е алфа prerelease и договорите/покритието продължават да се развиват.
 - **Не е пълен синтактичен парсер:** BgLang не извършва пълен синтактичен или дискурсен разбор на произволен български текст.
 - **Ограничен обхват и съзнателно въздържание:** граматичните проверки покриват поддържани локални именни групи (`NP`) и прости конструкции на изречението. При неподдържани или двусмислени конструкции анализаторът умишлено се въздържа — **`0` предупреждения не е доказателство за граматическа правилност**.
 - **Без автоматично пренаписване:** предупрежденията и предложенията само сочат позиции и алтернативи; редакторът не променя текста без изрично действие от потребителя.

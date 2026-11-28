@@ -7,10 +7,14 @@ namespace BgLang.Core;
 internal static class TextNominalConstructionAnalyzer
 {
     internal static TextNominalConstructionEvidence Calculate(TextAnalysis analysis,
-        MorphologyEvidenceProjection.View morphology, SpellingCandidateCache search, CancellationToken ct)
+        MorphologyEvidenceProjection.View morphology, SpellingCandidateCache search, CancellationToken ct,
+        IReadOnlyList<PredicativeGrammarEvidence.Frame>? predicativeFrames = null)
     {
         ct.ThrowIfCancellationRequested();
         if (morphology.UnavailableReason is { } reason) return new("nominal_constructions.v1", false, reason, [], []);
+        var postPredicativeFirstTokens = predicativeFrames is not null
+            ? PredicativeGrammarEvidence.PostPredicativeSubjectFirstTokens(predicativeFrames)
+            : null;
         List<TextNominalPhrase> phrases = [];
         List<NominalRepairReview> reviews = [];
         // PP advice abstains for any quotation marker, including unclosed sentence continuations.
@@ -26,7 +30,21 @@ internal static class TextNominalConstructionAnalyzer
             for (int head = words.Count - 1; head >= 0; head--)
             {
                 ct.ThrowIfCancellationRequested();
-                if (NominalStructuralProjection.BindHead(analysis.Text, sentence, analysis.Tokens, words, head, ct) is { } binding)
+                int minWord = 0;
+                if (postPredicativeFirstTokens is not null &&
+                    postPredicativeFirstTokens.TryGetValue(words[head].OriginalIndex, out int minTok))
+                {
+                    for (int w = 0; w <= head; w++)
+                    {
+                        if (words[w].OriginalIndex == minTok)
+                        {
+                            minWord = w;
+                            break;
+                        }
+                    }
+                }
+                if (NominalStructuralProjection.BindHead(analysis.Text, sentence, analysis.Tokens, words, head, ct,
+                        minWordIndex: minWord) is { } binding)
                 {
                     sentencePhrases.Add(Project(binding, null));
                     bindings.Add(binding);

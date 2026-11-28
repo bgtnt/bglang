@@ -28,6 +28,38 @@ internal static class ClauseFusionAnalyzer
 
     internal enum ArticleExpectationKind { SubjectFull, DirectObjectShort }
 
+    internal enum CopularAdjectiveDisposition
+    {
+        OutsideScope = 0,
+        OwnedCompatible = 1,
+        OwnedMismatch = 2,
+        OwnedAmbiguous = 3
+    }
+
+    internal sealed record CopularAdjectiveClause(
+        int ClauseId,
+        bool IsMatrix,
+        bool IsConditional,
+        bool IsInvertedOrSpacedSimple,
+        CopularAdjectiveDisposition Disposition,
+        int FiniteCarrierWordIndex,
+        int[] CopulaFiniteReadings,
+        int[] MatchingFiniteReadings,
+        int[] MatchingCarrierReadings,
+        int ConditionalParticipleWordIndex,
+        int[] ConditionalParticipleReadings,
+        bool ConditionalParticipleCompeting,
+        int SubjectFirstWordIndex,
+        int SubjectHeadWordIndex,
+        int[] SubjectHeadReadings,
+        bool SubjectCompeting,
+        bool SubjectRoleProven,
+        NominalStructuralProjection.Binding? SubjectPhrase,
+        int PredicativeWordIndex,
+        int[] PredicativeReadings,
+        bool PredicativeCompeting,
+        bool FiniteCompatibleWithSubject);
+
     internal readonly record struct NominalArticleRole(int FirstTokenIndex, int HeadTokenIndex, ArticleExpectationKind Kind);
 
     internal sealed record ArticleTarget(
@@ -61,6 +93,9 @@ internal static class ClauseFusionAnalyzer
         internal IReadOnlyList<VerbalComplex> CoordinatedPredicates { get; init; } = [];
         internal IReadOnlyList<NominalArticleRole> NominalRepairArticles { get; init; } = [];
         internal IReadOnlyList<(int Preposition, int Head)> SpecifiedPrepositionalPhrases { get; init; } = [];
+        internal IReadOnlyList<CopularAdjectiveClause> OwnedCopularClauses { get; init; } = [];
+        internal CopularAdjectiveClause? MatrixCopularClause { get; init; }
+        internal ContextOverlayInput? CopularMatrixOverlayInput { get; init; }
     }
 
     private sealed record NominalChunk(
@@ -104,6 +139,9 @@ internal static class ClauseFusionAnalyzer
         List<ArticleTarget> articles = [];
         List<(int Preposition, int Head)> specifiedPhrases = [];
         List<NominalArticleRole>? nominalRepairArticles = includeNominalRepairSupport ? [] : null;
+        List<CopularAdjectiveClause> ownedCopularClauses = [];
+        CopularAdjectiveClause? matrixCopularClause = null;
+        ContextOverlayInput? copularMatrixOverlay = null;
 
         List<VerbalComplex>? coordinated = null;
         if (map.AllExactOrDegree)
@@ -118,6 +156,7 @@ internal static class ClauseFusionAnalyzer
                 AnalyzeClause(map, clause, !skipOwnedR3 && !matrixCaptured && clause.Matrix, skipOwnedR3,
                     canonicalKey, verbFrames, postverbalDirectObjectMaxRatio, directObjectFrame,
                     ref matrixSelection, agreement, articles, nominalRepairArticles, clause.Matrix ? specifiedPhrases : null,
+                    ownedCopularClauses, ref matrixCopularClause, ref copularMatrixOverlay,
                     collectCoordination, out var bound, ct);
                 if (clause.Matrix)
                     previous = bound;
@@ -131,7 +170,9 @@ internal static class ClauseFusionAnalyzer
                 if (map.FindDelimitedReportingTail(clause, ct) is { } reportingTail)
                     AnalyzeClause(map, reportingTail, false, false, canonicalKey, verbFrames,
                         postverbalDirectObjectMaxRatio, directObjectFrame,
-                        ref matrixSelection, agreement, articles, nominalRepairArticles, null, false, out _, ct);
+                        ref matrixSelection, agreement, articles, nominalRepairArticles, null,
+                        ownedCopularClauses, ref matrixCopularClause, ref copularMatrixOverlay,
+                        false, out _, ct);
                 if (clause.Matrix && matrixSelection is not null)
                     matrixCaptured = true;
             }
@@ -181,8 +222,55 @@ internal static class ClauseFusionAnalyzer
         {
             NominalRepairArticles = nominalRepairArticles is null ? [] : nominalRepairArticles.AsReadOnly(),
             CoordinatedPredicates = coordinated ?? [],
-            SpecifiedPrepositionalPhrases = specifiedPhrases
+            SpecifiedPrepositionalPhrases = specifiedPhrases,
+            OwnedCopularClauses = ownedCopularClauses.AsReadOnly(),
+            MatrixCopularClause = matrixCopularClause,
+            CopularMatrixOverlayInput = copularMatrixOverlay
         };
+    }
+
+    internal static IReadOnlyList<CopularAdjectiveClause> DiscoverCopularAdjectiveClauses(
+        SentenceClauseMap map,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!map.AllExactOrDegree || map.Words.Count == 0)
+            return [];
+        List<CopularAdjectiveClause> results = [];
+        foreach (ClauseSpan clause in map.Clauses)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (clause.WordIndices.Length == 0 || clause.Boundary.Kind == ClauseBoundaryKind.ReportingSpeech)
+                continue;
+            VerbalComplex? verb = BindClauseMainComplex(map, clause, ct);
+            if (verb is null || verb.IsImperativeCarrier)
+                continue;
+            int[] idx = clause.WordIndices;
+            int bodyStart = clause.BodyStartPos;
+            int verbFirstPos = Array.IndexOf(idx, verb.FirstWordIndex);
+            int verbLastPos = Array.IndexOf(idx, verb.LastWordIndex);
+            int postEndPos = idx.Length - 1;
+            for (int p = verbLastPos + 1; p < idx.Length; p++)
+                if (map.Slots[idx[p]].Word.CanonicalText == "да") { postEndPos = p - 1; break; }
+            bool[] governed = MarkGovernedPhrases(map, idx, bodyStart, postEndPos, verbFirstPos, verbLastPos, ct);
+            List<NominalChunk> preNps = CollectNominalChunks(map, idx, bodyStart, verbFirstPos - 1, governed, ct);
+            List<NominalChunk> postNps = CollectNominalChunks(map, idx, verbLastPos + 1, postEndPos, governed, ct,
+                allowLeadingPostverbalAdverbs: false);
+            bool quotedClause = map.Slots[verb.FiniteCarrierWordIndex].Quoted || map.Slots[verb.LexicalHeadWordIndex].Quoted;
+            bool hasSymbolGap = HasUnexpectedSymbol(map.Analysis, map.Slots[idx[0]].Word.OriginalIndex, map.Slots[idx[^1]].Word.OriginalIndex, map.ProtectedSpans) ||
+                HasPictographBrokenPreverbalClitic(map.Analysis, map.Slots, idx, bodyStart, verbFirstPos - 1, governed, preNps);
+            NominalChunk[] nonTemporalPre = preNps.Where(np => !np.TemporalAdjunct).ToArray();
+            NominalChunk? preCand = nonTemporalPre.Length == 1 ? nonTemporalPre[0] : null;
+            bool preCommaBlocked = preCand is not null && map.HasDirectCommaBetween(idx, Array.IndexOf(idx, preCand.LastWord), verbFirstPos);
+            bool coordinatedPreSubject = HasCoordinatedPreverbalNominals(map, idx, bodyStart, verbFirstPos - 1, governed, ct);
+            if (TryBindCopularAdjectiveClause(map, clause, verb, verbFirstPos, verbLastPos, postEndPos, governed,
+                    preNps, postNps, preCommaBlocked, coordinatedPreSubject, quotedClause, hasSymbolGap,
+                    out CopularAdjectiveClause? copular, out _, ct) && copular is not null)
+            {
+                results.Add(copular);
+            }
+        }
+        return results.AsReadOnly();
     }
 
     private static void RemoveCascadingRelativeSubjectMismatches(List<ContextOverlayCandidate> agreement)
@@ -542,6 +630,9 @@ internal static class ClauseFusionAnalyzer
         List<ArticleTarget> articles,
         List<NominalArticleRole>? nominalRepairArticles,
         List<(int Preposition, int Head)>? specifiedPhrases,
+        List<CopularAdjectiveClause> ownedCopularClauses,
+        ref CopularAdjectiveClause? matrixCopularClause,
+        ref ContextOverlayInput? copularMatrixOverlay,
         bool collectCoordination, out VerbalComplex? coordinationMember,
         CancellationToken ct)
     {
@@ -654,7 +745,30 @@ internal static class ClauseFusionAnalyzer
         NominalChunk? selectedSubject = null;
         int[] compatibleVerbReadings = verb.CarrierFiniteReadings;
 
-        if (!coordinatedPreSubject && !preCommaBlocked && preSubjectCand is not null &&
+        CopularAdjectiveClause? copularClause = null;
+        if (TryBindCopularAdjectiveClause(map, clause, verb, verbFirstPos, verbLastPos, postEndPos, governed,
+                preNps, postNps, preCommaBlocked, coordinatedPreSubject, quotedClause, hasSymbolGap,
+                out copularClause, out NominalChunk? copularSubjChunk, ct) && copularClause is not null)
+        {
+            ownedCopularClauses.Add(copularClause);
+            if (captureMatrix && matrixCopularClause is null)
+            {
+                matrixCopularClause = copularClause;
+                if (copularClause is
+                    {
+                        FiniteCompatibleWithSubject: true,
+                        SubjectRoleProven: true,
+                        PredicativeCompeting: false
+                    })
+                {
+                    bool selectable = !copularClause.IsConditional &&
+                        HasCleanSelectionTokens(map, verb, copularSubjChunk, ct);
+                    copularMatrixOverlay = BuildCopularMatrixOverlayInput(
+                        slots, copularClause, canonicalKey, selectable);
+                }
+            }
+        }
+        else if (!coordinatedPreSubject && !preCommaBlocked && preSubjectCand is not null &&
             !IsCliticResumedObject(slots, preSubjectCand, verb) &&
             !IsCliticResumedFrontedFullObject(slots, preSubjectCand, verb, postNps) &&
             !verb.ImpersonalModal)
@@ -774,11 +888,21 @@ internal static class ClauseFusionAnalyzer
         // Check SV mismatch on preverbal subject candidate; emit diagnostic on closed sentences or 3+ word clauses (matching ExactPronounPrefix).
         bool emitDiagnostic = map.HasTerminalPunctuation || idx.Length >= 3;
         bool svMismatch = false;
-        bool obliqueSubjectMismatch = !quotedClause && !hasSymbolGap && emitDiagnostic &&
+        bool obliqueSubjectMismatch = copularClause is null && !quotedClause && !hasSymbolGap && emitDiagnostic &&
             TryAddObliqueSubjectPronounMismatch(map, clause, verbFirstPos, governed, verb, postNps, canonicalKey, agreement, ct);
-        bool postEncliticMismatch = !quotedClause && !hasSymbolGap && emitDiagnostic && !coordinatedPreSubject && !preCommaBlocked &&
+        bool postEncliticMismatch = copularClause is null && !quotedClause && !hasSymbolGap && emitDiagnostic && !coordinatedPreSubject && !preCommaBlocked &&
             TryAddPostverbalUnhostedEncliticMismatch(map, clause, preSubjectCand, verb, canonicalKey, agreement, ct);
-        if (!quotedClause && !hasSymbolGap && emitDiagnostic &&
+        if (copularClause is not null)
+        {
+            if (copularClause.Disposition == CopularAdjectiveDisposition.OwnedMismatch && emitDiagnostic &&
+                (copularClause.IsConditional || copularClause.IsInvertedOrSpacedSimple))
+            {
+                EmitCopularAdjectiveMismatch(slots, copularClause, canonicalKey, agreement);
+                if (copularClause.IsConditional)
+                    svMismatch = true;
+            }
+        }
+        else if (!quotedClause && !hasSymbolGap && emitDiagnostic &&
             TryAddCompoundParticipleMismatch(map, clause, !coordinatedPreSubject && !preCommaBlocked ? preSubjectCand : null, verb, canonicalKey, agreement, ct))
         {
             svMismatch = true;
@@ -886,7 +1010,7 @@ internal static class ClauseFusionAnalyzer
         }
 
         // Capture matrix selection when clause is clean and has no SV or preverbal NP mismatch.
-        if (captureMatrix && !quotedClause && !hasSymbolGap && !svMismatch && !obliqueSubjectMismatch && !postEncliticMismatch && !coordinatedPreSubject &&
+        if (captureMatrix && copularClause is null && !quotedClause && !hasSymbolGap && !svMismatch && !obliqueSubjectMismatch && !postEncliticMismatch && !coordinatedPreSubject &&
             !(preSubjectCand is { Coherent: false }) &&
             HasCleanSelectionTokens(map, verb, selectedSubject ?? preSubjectCand, ct))
         {
@@ -3880,6 +4004,598 @@ internal static class ClauseFusionAnalyzer
         "част", "половина", "третина", "четвъртина", "група", "редица",
         "мнозинство", "малцинство", "болшинство"
     };
+
+    private static bool TryBindCopularAdjectiveClause(
+        SentenceClauseMap map,
+        ClauseSpan clause,
+        VerbalComplex verb,
+        int verbFirstPos,
+        int verbLastPos,
+        int postEndPos,
+        bool[] governed,
+        List<NominalChunk> preNps,
+        List<NominalChunk> postNps,
+        bool preCommaBlocked,
+        bool coordinatedPreSubject,
+        bool quotedClause,
+        bool hasSymbolGap,
+        out CopularAdjectiveClause? outcome,
+        out NominalChunk? subjectChunk,
+        CancellationToken ct)
+    {
+        outcome = null;
+        subjectChunk = null;
+        int[] idx = clause.WordIndices;
+        int bodyStart = clause.BodyStartPos;
+        WordSlot[] slots = map.Slots;
+
+        if (quotedClause || hasSymbolGap || coordinatedPreSubject || preCommaBlocked ||
+            bodyStart < 0 || bodyStart >= idx.Length || postEndPos != idx.Length - 1 ||
+            verbFirstPos < bodyStart || verbLastPos < verbFirstPos ||
+            verb.IsImperativeCarrier || verb.ImpersonalModal || verb.HasDaComplement ||
+            verb.DaParticleWordIndex >= 0 || verb.HasFutureMarker || verb.HasActiveParticipleTail ||
+            verb.CarrierAccusativeCliticWordIndex >= 0 || verb.HasReflexiveSe ||
+            verb.PreCarrierClitics.DativeCliticWordIndex >= 0 || verb.PostDaOrAuxClitics.DativeCliticWordIndex >= 0 ||
+            governed.Any(static g => g) || idx.Any(i => slots[i].Quoted) ||
+            !HasCleanCopularTerminalTail(map.Analysis, map.Sentence, slots) ||
+            HasCommaDelimitedVocativeInSentence(map, ct))
+        {
+            return false;
+        }
+
+        WordSlot headVerbSlot = slots[verb.FiniteCarrierWordIndex];
+        if (!IsExactWord(headVerbSlot))
+            return false;
+        string copCanon = headVerbSlot.Word.CanonicalText;
+
+        VerbalDependent? condByl = null;
+        VerbalDependent? boundPostAdj = null;
+        if (verb.Kind == VerbalComplexKind.Conditional && verb.CopularCarrier)
+        {
+            if (verb.Dependents is [{ Kind: VerbalDependentKind.AuxiliaryByl } bylOnly])
+            {
+                condByl = bylOnly;
+            }
+            else if (verb.Dependents is
+                     [
+                         { Kind: VerbalDependentKind.AuxiliaryByl } bylFirst,
+                         { Kind: VerbalDependentKind.PassiveOrAdjectivalPredicative } trailingAdj
+                     ] && trailingAdj.WordIndex == bylFirst.WordIndex + 1)
+            {
+                condByl = bylFirst;
+                boundPostAdj = trailingAdj;
+            }
+        }
+        if (condByl is { } checkByl)
+        {
+            int expectedLastWord = boundPostAdj?.WordIndex ?? checkByl.WordIndex;
+            if (checkByl.WordIndex != verb.FiniteCarrierWordIndex + 1 ||
+                verb.LastWordIndex != expectedLastWord ||
+                !map.AreSpaceBridged(verb.FiniteCarrierWordIndex, checkByl.WordIndex, ct))
+                return false;
+            for (int w = verb.FirstWordIndex; w < verb.FiniteCarrierWordIndex; w++)
+            {
+                if (slots[w].Word.CanonicalText != "не" || !map.AreSpaceBridged(w, w + 1, ct))
+                    return false;
+            }
+        }
+
+        bool isConditional = condByl is not null;
+        bool isSimple = !isConditional &&
+            verb.Kind is VerbalComplexKind.SyntheticFinite or VerbalComplexKind.CopularPredicative &&
+            verb.FirstWordIndex == verb.LastWordIndex &&
+            copCanon is "съм" or "е" or "сме" or "сте" or "са" or "бях" or "беше" or "бе" or "бяхме" or "бяхте" or "бяха";
+        if (!isConditional && !isSimple)
+            return false;
+
+        int[] copulaFiniteRows = Enumerable.Range(0, headVerbSlot.Word.Readings.Count)
+            .Where(r => TextPredicateLinkAnalyzer.CopularCarrier(headVerbSlot.Word.Readings[r]) &&
+                        Guard.IsPersonalPredicate(headVerbSlot.Word.Readings[r].Features))
+            .ToArray();
+        if (copulaFiniteRows.Length == 0)
+            return false;
+
+        int condPartWordIndex = -1;
+        int[] copulaTailRows = [];
+        bool tailHasNonParticipleHomograph = false;
+        bool lexicalTransitiveTail = false;
+        if (isConditional)
+        {
+            condPartWordIndex = condByl!.Value.WordIndex;
+            WordSlot tailSlot = slots[condPartWordIndex];
+            if (!IsExactWord(tailSlot) || tailSlot.Quoted)
+                return false;
+            int[] rawTail = NonPlaceholderReadings(tailSlot.Word, sentenceInitial: false);
+            copulaTailRows = Enumerable.Range(0, tailSlot.Word.Readings.Count)
+                .Where(r => PredicativeGrammarEvidence.ActiveParticiple(tailSlot.Word.Readings[r]) &&
+                            TextPredicateLinkAnalyzer.CopularLemma(tailSlot.Word.Readings[r].Lemma) &&
+                            tailSlot.Word.Readings[r].Features.Article is null or MorphologicalArticle.Indefinite)
+                .ToArray();
+            if (rawTail.Length == 0 || copulaTailRows.Length == 0)
+                return false;
+            if (!copulaFiniteRows.Any(f => copulaTailRows.Any(t =>
+                    headVerbSlot.Word.Readings[f].Features.Number == tailSlot.Word.Readings[t].Features.Number)))
+                return false;
+
+            tailHasNonParticipleHomograph = rawTail.Any(r =>
+                tailSlot.Word.Readings[r].Features.VerbForm != MorphologicalVerbForm.Participle ||
+                !IsCleanOrBenignLegacyVerb(tailSlot.Word.Readings[r]));
+            lexicalTransitiveTail = rawTail.Any(r => tailSlot.Word.Readings[r].Features is
+                {
+                    PartOfSpeech: MorphologicalPartOfSpeech.Verb,
+                    VerbForm: MorphologicalVerbForm.Participle,
+                    ParticipleKind: MorphologicalParticipleKind.PastAoristActive or MorphologicalParticipleKind.PastImperfectActive,
+                    DeclaredTransitivity: MorphologicalVerbTransitivity.Transitive,
+                    HasUnrecognizedFeatures: false
+                } && !TextPredicateLinkAnalyzer.CopularLemma(tailSlot.Word.Readings[r].Lemma));
+        }
+
+        for (int p = bodyStart + 1; p < idx.Length; p++)
+        {
+            if (idx[p] != idx[p - 1] + 1 ||
+                !map.AreSpaceBridged(idx[p - 1], idx[p], ct) ||
+                map.HasCommaBetween(idx[p - 1], idx[p]))
+            {
+                return false;
+            }
+        }
+
+        NominalChunk[] nonTemporalPre = preNps.Where(np => !np.TemporalAdjunct).ToArray();
+        NominalChunk[] nonTemporalPost = postNps.Where(np => !np.TemporalAdjunct).ToArray();
+        if (nonTemporalPre.Length == 0 && nonTemporalPost.Length == 0 && postNps.Count == 0 &&
+            slots[idx[^1]] is { Quoted: false, Word: { UsesGraph: false, CanonicalText: "вие" } } vieSlot)
+        {
+            int[] vieSubjRows = vieSlot.Active.Where(r => Guard.LicensedSubject("вие", vieSlot.Word.Readings[r])).ToArray();
+            if (vieSubjRows.Length > 0 &&
+                vieSlot.Active.All(r => Guard.LicensedSubject("вие", vieSlot.Word.Readings[r]) ||
+                    vieSlot.Word.Readings[r].Category == Category.Verb && IsCleanOrBenignLegacyVerb(vieSlot.Word.Readings[r])) &&
+                copulaFiniteRows.Any(f => headVerbSlot.Word.Readings[f].Features is
+                    { Person: MorphologicalPerson.Second, Number: MorphologicalNumber.Plural }))
+            {
+                nonTemporalPost =
+                [
+                    new NominalChunk(
+                        FirstWord: idx[^1],
+                        HeadWord: idx[^1],
+                        LastWord: idx[^1],
+                        HeadReadings: vieSubjRows,
+                        Person: MorphologicalPerson.Second,
+                        Number: MorphologicalNumber.Plural,
+                        Gender: null,
+                        PronounSubject: true,
+                        FullMasculineSingular: false,
+                        ShortMasculineSingular: false,
+                        TemporalAdjunct: false,
+                        Coherent: true)
+                ];
+            }
+        }
+        if (nonTemporalPre.Length + nonTemporalPost.Length != 1 ||
+            postNps.Count > 0 && postNps.Count != nonTemporalPost.Length)
+            return false;
+
+        NominalChunk subj = nonTemporalPre.Length == 1 ? nonTemporalPre[0] : nonTemporalPost[0];
+        bool subjectBeforeVerb = nonTemporalPre.Length == 1;
+        if (!subj.Coherent || subj.ShortMasculineSingular || subj.TemporalAdjunct ||
+            subj.HeadReadings.Length == 0 || subj.LastWord != subj.HeadWord)
+            return false;
+
+        for (int w = subj.FirstWord; w <= subj.HeadWord; w++)
+        {
+            if (!IsExactWord(slots[w]) || slots[w].Quoted)
+                return false;
+        }
+
+        WordSlot subjHeadSlot = slots[subj.HeadWord];
+        if (IsAmbiguousPersonPlaceSubject(map.Analysis, slots, subj) ||
+            IsAdverbialTimeOrMeasureHead(subjHeadSlot, subj) ||
+            HasVocativeReading(subjHeadSlot) ||
+            subjHeadSlot.Active.Any(r => PartitiveOrCollectiveHeads.Contains(Norm(subjHeadSlot.Word.Readings[r].Lemma))) ||
+            IsPersonNameChunk(slots, subj))
+        {
+            return false;
+        }
+
+        int[] subjRows;
+        bool subjCompeting;
+        NominalStructuralProjection.Binding? subjPhrase = null;
+        TokenView subjWord = subjHeadSlot.Word;
+        if (subj.PronounSubject)
+        {
+            subjRows = Enumerable.Range(0, subjWord.Readings.Count)
+                .Where(r => Guard.LicensedSubject(subjWord.CanonicalText, subjWord.Readings[r]))
+                .ToArray();
+            if (subjRows.Length == 0)
+                return false;
+            subjCompeting = subjWord.CanonicalText != "те" && subjRows.Length != subjWord.Readings.Count;
+        }
+        else
+        {
+            if (!subj.HeadReadings.All(r => subjWord.Readings[r].Category == Category.Noun &&
+                    subjWord.Readings[r].Features.PartOfSpeech == MorphologicalPartOfSpeech.Noun &&
+                    Guard.HasNominalAxes(subjWord.Readings[r].Features)))
+            {
+                return false;
+            }
+            subjRows = subj.HeadReadings;
+            bool headInitial = IsSentenceInitialWord(map.Analysis, map.Sentence, subj.HeadWord, subjWord);
+            int activeHeadRows = subjWord.Readings.Count(row =>
+                !Guard.IsSourcePlaceholder(subjWord, row) &&
+                !Guard.IsUnwrittenCapitalizedReading(subjWord, row, headInitial) &&
+                !Guard.IsSuppressedPresentActiveNounHomograph(subjWord, row));
+            subjCompeting = subjRows.Length != activeHeadRows;
+
+            if (subj.FirstWord == subj.HeadWord)
+            {
+                if (subjRows.Any(r => subjWord.Readings[r].Features.Article is not
+                    (MorphologicalArticle.Definite or MorphologicalArticle.Full)))
+                    return false;
+            }
+            else
+            {
+                int npMinWord = subjectBeforeVerb ? 0 : verb.LastWordIndex + 1;
+                subjPhrase = NominalStructuralProjection.BindHead(
+                    map.Analysis.Text, map.Sentence, map.Analysis.Tokens, map.Words, subj.HeadWord, ct,
+                    minWordIndex: npMinWord);
+                if (subjPhrase is null ||
+                    subjPhrase.Participants.Count != subj.HeadWord - subj.FirstWord + 1 ||
+                    subjPhrase.Participants[0].WordIndex != subj.FirstWord ||
+                    subjPhrase.Bridges.Any(b => b.Kind != NominalStructuralProjection.BridgeKind.Whitespace))
+                {
+                    return false;
+                }
+                TokenView firstWord = subjPhrase.Participants[0].Word;
+                if (IsCopularTemporalPair(firstWord, subjWord))
+                    return false;
+                bool firstDefinite = subjPhrase.Participants[0].RoleReadings.All(r =>
+                {
+                    ReadingView fr = firstWord.Readings[r];
+                    return fr.Features.Article is MorphologicalArticle.Definite or MorphologicalArticle.Full ||
+                           IsDemonstrativeDeterminerReading(firstWord, fr) ||
+                           Guard.TryGetOrdinalAxes(fr, out var ord) &&
+                           ord.Article is MorphologicalArticle.Definite or MorphologicalArticle.Full;
+                });
+                if (!firstDefinite)
+                    return false;
+
+                var modifiers = subjPhrase.Participants.Take(subj.HeadWord - subj.FirstWord).ToArray();
+                if (modifiers.Any(m => !m.Word.Readings.Any(row =>
+                        IsCopularAttributeModifier(row) || IsDemonstrativeDeterminerReading(m.Word, row))))
+                    return false;
+
+                bool modifierCompeting = modifiers.Any(m => m.Word.Readings
+                        .Where(row => !Guard.IsSourcePlaceholder(m.Word, row) &&
+                                      !Guard.IsUnwrittenCapitalizedReading(m.Word, row, m.WordIndex == 0) &&
+                                      !Guard.IsSuppressedDeterminerHomograph(m.Word, row) &&
+                                      !Guard.IsSuppressedPresentActiveNounHomograph(m.Word, row))
+                        .Any(row => !IsCopularAttributeModifier(row) && !IsDemonstrativeDeterminerReading(m.Word, row)));
+                subjCompeting |= modifierCompeting;
+            }
+        }
+
+        int subjFirstPos = Array.IndexOf(idx, subj.FirstWord);
+        int subjLastPos = Array.IndexOf(idx, subj.LastWord);
+        int copulaEndPos = isConditional ? Array.IndexOf(idx, condPartWordIndex) : verbLastPos;
+        int predWordIndex = -1;
+        if (subjectBeforeVerb)
+        {
+            for (int p = bodyStart; p < verbFirstPos; p++)
+            {
+                if (p >= subjFirstPos && p <= subjLastPos) continue;
+                int w = idx[p];
+                if (p > subjLastPos && slots[w].Word.Token.Text is { Length: > 0 } txt && char.IsUpper(txt[0]))
+                    return false;
+                bool inTemporalNp = preNps.Any(t => t.TemporalAdjunct && t.FirstWord <= w && w <= t.LastWord);
+                if (!inTemporalNp && !IsExactPureAdverb(slots[w].Word))
+                    return false;
+            }
+            if (isConditional)
+            {
+                if (boundPostAdj is { } postAdj && postAdj.WordIndex == idx[^1])
+                    predWordIndex = postAdj.WordIndex;
+                else if (boundPostAdj is null && copulaEndPos + 2 == idx.Length - 1 &&
+                         IsDegreeIntensifierWord(slots[idx[copulaEndPos + 1]].Word.CanonicalText))
+                    predWordIndex = idx[^1];
+                else
+                    return false;
+            }
+            else
+            {
+                if (copulaEndPos + 1 != idx.Length - 1)
+                    return false;
+                predWordIndex = idx[^1];
+            }
+        }
+        else
+        {
+            if (subjLastPos != idx.Length - 1)
+                return false;
+            if (subjFirstPos > 0 && boundPostAdj is { } invPostAdj && invPostAdj.WordIndex == idx[subjFirstPos - 1])
+            {
+                for (int p = bodyStart; p < verbFirstPos; p++)
+                    if (!IsExactPureAdverb(slots[idx[p]].Word))
+                        return false;
+                predWordIndex = invPostAdj.WordIndex;
+            }
+            else if (boundPostAdj is null && copulaEndPos + 1 == subjFirstPos - 1)
+            {
+                for (int p = bodyStart; p < verbFirstPos; p++)
+                    if (!IsExactPureAdverb(slots[idx[p]].Word))
+                        return false;
+                predWordIndex = idx[copulaEndPos + 1];
+            }
+            else if (boundPostAdj is null && subjFirstPos == copulaEndPos + 1 && verbFirstPos > bodyStart)
+            {
+                int predPos = verbFirstPos - 1;
+                for (int p = bodyStart; p < predPos; p++)
+                    if (!IsExactPureAdverb(slots[idx[p]].Word))
+                        return false;
+                predWordIndex = idx[predPos];
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        WordSlot predSlot = slots[predWordIndex];
+        if (map.Peripheral[predWordIndex] || !IsExactWord(predSlot) || predSlot.Quoted || predSlot.Word.Token.Text.Length == 0)
+            return false;
+        bool predInitial = IsSentenceInitialWord(map.Analysis, map.Sentence, predWordIndex, predSlot.Word);
+        if (!predInitial && char.IsUpper(predSlot.Word.Token.Text[0]))
+            return false;
+        int[] rawPred = NonPlaceholderReadings(predSlot.Word, sentenceInitial: predInitial);
+        if (rawPred.Length == 0 || !rawPred.All(r =>
+                predSlot.Word.Readings[r].Category == Category.Adjective &&
+                predSlot.Word.Readings[r].Features is
+                {
+                    PartOfSpeech: MorphologicalPartOfSpeech.Adjective,
+                    Article: MorphologicalArticle.Indefinite,
+                    HasConflictingFeatures: false,
+                    HasUnrecognizedFeatures: false
+                } && Guard.HasNominalAxes(predSlot.Word.Readings[r].Features)))
+        {
+            return false;
+        }
+        int[] predRows = boundPostAdj is { } reusedAdj && reusedAdj.WordIndex == predWordIndex &&
+                         reusedAdj.Readings.Length == rawPred.Length
+            ? reusedAdj.Readings
+            : rawPred.Order().ToArray();
+
+        int[] matchingFinite = MatchingVerbReadings(headVerbSlot, copulaFiniteRows, subj);
+        int[] allCarrierRows = verb.CarrierFiniteReadings.Union(copulaFiniteRows).Order().ToArray();
+        int[] matchingCarrier = MatchingVerbReadings(headVerbSlot, allCarrierRows, subj);
+        if (matchingCarrier.Length == 0)
+            matchingCarrier = allCarrierRows;
+        bool finiteCompatible = matchingFinite.Length > 0;
+        if (isConditional)
+        {
+            if (!finiteCompatible || subj.Number is not { } condNum)
+                return false;
+            WordSlot tailSlot = slots[condPartWordIndex];
+            bool tailMatchesSubj = copulaTailRows.Any(r =>
+            {
+                MorphologicalFeatures tf = tailSlot.Word.Readings[r].Features;
+                MorphologicalGender? expectedGen = condNum == MorphologicalNumber.Singular ? subj.Gender ?? tf.Gender : null;
+                return Guard.NominalTupleMatches((condNum, expectedGen), (tf.Number, tf.Gender));
+            });
+            if (!tailMatchesSubj)
+                return false;
+        }
+        else if (!subjectBeforeVerb && !finiteCompatible)
+        {
+            return false;
+        }
+
+        bool tailCompeting = isConditional && tailHasNonParticipleHomograph;
+        bool lexicalSubstantiveCompeting = isConditional && lexicalTransitiveTail &&
+            predRows.Any(r => HasDocumentedSubstantiveUse(predSlot.Word.Readings[r]));
+        bool predCompeting = tailCompeting || lexicalSubstantiveCompeting;
+        if (!subjCompeting && subjPhrase is not null &&
+            NominalStructuralProjection.AssessPartition(
+                map.Analysis.Text,
+                map.Words,
+                subj.FirstWord,
+                subj.HeadWord,
+                ct,
+                boundCarrierWordIndex: !predCompeting ? verb.FiniteCarrierWordIndex : -1,
+                boundCarrierReadings: !predCompeting ? copulaFiniteRows : null) !=
+            NominalStructuralProjection.Partition.None)
+        {
+            subjCompeting = true;
+        }
+        bool leader = ContextualNominalAgreement.HasLeaderCue(subjPhrase);
+        bool isPoliteSingular = subj.PronounSubject && subjWord.CanonicalText == "вие" &&
+            predRows.Any(r => predSlot.Word.Readings[r].Features is
+                { Number: MorphologicalNumber.Singular, Gender: MorphologicalGender.Masculine or MorphologicalGender.Feminine });
+
+        bool anyAdjAgree = false, allAdjAgree = true;
+        foreach (int sr in subjRows)
+        foreach (int pr in predRows)
+        {
+            MorphologicalFeatures sf = ContextualNominalAgreement.Features(subjWord.Readings[sr], leader);
+            MorphologicalFeatures pf = predSlot.Word.Readings[pr].Features;
+            MorphologicalNumber? sn = sf.Number == MorphologicalNumber.Count ? MorphologicalNumber.Plural : sf.Number;
+            bool agrees = isPoliteSingular && sf is
+                              { PartOfSpeech: MorphologicalPartOfSpeech.PersonalPronoun, Person: MorphologicalPerson.Second, Number: MorphologicalNumber.Plural } &&
+                          pf is { Number: MorphologicalNumber.Singular, Gender: MorphologicalGender.Masculine or MorphologicalGender.Feminine } ||
+                          Guard.NominalTupleMatches((sn, sf.Gender ?? pf.Gender), (pf.Number, pf.Gender));
+            anyAdjAgree |= agrees;
+            allAdjAgree &= agrees;
+        }
+
+        CopularAdjectiveDisposition disposition = subjCompeting || predCompeting || isPoliteSingular || (anyAdjAgree && !allAdjAgree)
+            ? CopularAdjectiveDisposition.OwnedAmbiguous
+            : allAdjAgree
+                ? CopularAdjectiveDisposition.OwnedCompatible
+                : CopularAdjectiveDisposition.OwnedMismatch;
+
+        bool subjectRoleProven = !subjCompeting ||
+            subj.PronounSubject && subjWord.CanonicalText == "вие" && finiteCompatible;
+        bool isInvertedOrSpacedSimple = !isConditional && (!subjectBeforeVerb || subj.LastWord + 1 != verb.FiniteCarrierWordIndex);
+        subjectChunk = subj with { HeadReadings = subjRows };
+        outcome = new CopularAdjectiveClause(
+            ClauseId: clause.ClauseId,
+            IsMatrix: clause.Matrix,
+            IsConditional: isConditional,
+            IsInvertedOrSpacedSimple: isInvertedOrSpacedSimple,
+            Disposition: disposition,
+            FiniteCarrierWordIndex: verb.FiniteCarrierWordIndex,
+            CopulaFiniteReadings: copulaFiniteRows,
+            MatchingFiniteReadings: matchingFinite,
+            MatchingCarrierReadings: matchingCarrier,
+            ConditionalParticipleWordIndex: condPartWordIndex,
+            ConditionalParticipleReadings: copulaTailRows,
+            ConditionalParticipleCompeting: tailCompeting,
+            SubjectFirstWordIndex: subj.FirstWord,
+            SubjectHeadWordIndex: subj.HeadWord,
+            SubjectHeadReadings: subjRows,
+            SubjectCompeting: subjCompeting,
+            SubjectRoleProven: subjectRoleProven,
+            SubjectPhrase: subjPhrase,
+            PredicativeWordIndex: predWordIndex,
+            PredicativeReadings: predRows,
+            PredicativeCompeting: predCompeting,
+            FiniteCompatibleWithSubject: finiteCompatible);
+        return true;
+    }
+
+    private static ContextOverlayInput BuildCopularMatrixOverlayInput(
+        WordSlot[] slots,
+        CopularAdjectiveClause copular,
+        Func<IReadOnlyList<ContextOverlayRoleSelection>, string> canonicalKey,
+        bool selectable)
+    {
+        if (!selectable && copular.Disposition == CopularAdjectiveDisposition.OwnedMismatch)
+        {
+            return new ContextOverlayInput(
+                HasTargetTopology: false,
+                Truncated: false,
+                TruncationEvidenceCode: null,
+                Candidates: [],
+                LocalRoleCandidates: [],
+                RoleAmbiguousTokenIndices: []);
+        }
+        TokenView predWord = slots[copular.FiniteCarrierWordIndex].Word;
+        TokenView subjWord = slots[copular.SubjectHeadWordIndex].Word;
+        string dirCode = copular.SubjectHeadWordIndex < copular.FiniteCarrierWordIndex
+            ? "preverbal_nominal_reading"
+            : "postverbal_nominal_reading";
+        List<ContextOverlayRoleSelection> roles =
+        [
+            new(ContextOverlayRole.Predicate, predWord.OriginalIndex, predWord.Token.Start, predWord.Token.Length,
+                copular.MatchingFiniteReadings, ["clause_fusion_finite_predicate"]),
+            new(ContextOverlayRole.Subject, subjWord.OriginalIndex, subjWord.Token.Start, subjWord.Token.Length,
+                copular.SubjectHeadReadings, ["clause_fusion_subject", dirCode])
+        ];
+        roles = roles.OrderBy(r => r.Start).ToList();
+        ContextOverlayCandidate candidate = new(
+            PredicateTokenIndex: predWord.OriginalIndex,
+            Selectable: selectable,
+            AuthorityLane: SelectionLane,
+            Score: selectable ? 80 : 0,
+            CanonicalKey: canonicalKey(roles),
+            Roles: roles,
+            EvidenceCodes: selectable ? ["clause_fusion_matrix_selected"] : [CompatibleSubjectPredicate]);
+        return new ContextOverlayInput(
+            HasTargetTopology: selectable,
+            Truncated: false,
+            TruncationEvidenceCode: null,
+            Candidates: [candidate],
+            LocalRoleCandidates: [],
+            RoleAmbiguousTokenIndices: []);
+    }
+
+    private static void EmitCopularAdjectiveMismatch(
+        WordSlot[] slots,
+        CopularAdjectiveClause copular,
+        Func<IReadOnlyList<ContextOverlayRoleSelection>, string> canonicalKey,
+        List<ContextOverlayCandidate> agreement)
+    {
+        TokenView predWord = slots[copular.PredicativeWordIndex].Word;
+        TokenView copulaWord = slots[copular.FiniteCarrierWordIndex].Word;
+        TokenView subjWord = slots[copular.SubjectHeadWordIndex].Word;
+        bool pronounSubj = copular.SubjectPhrase is null && copular.SubjectFirstWordIndex == copular.SubjectHeadWordIndex &&
+            subjWord.Readings.Any(r => r.Features.PartOfSpeech == MorphologicalPartOfSpeech.PersonalPronoun);
+        List<ContextOverlayRoleSelection> roles =
+        [
+            new(ContextOverlayRole.Predicate, predWord.OriginalIndex, predWord.Token.Start, predWord.Token.Length,
+                copular.PredicativeReadings, ["clause_fusion_predicative_adjective"]),
+            new(ContextOverlayRole.NominalContext, copulaWord.OriginalIndex, copulaWord.Token.Start, copulaWord.Token.Length,
+                (copular.MatchingFiniteReadings.Length > 0 ? copular.MatchingFiniteReadings : copular.CopulaFiniteReadings).Order().ToArray(),
+                ["clause_fusion_copular_carrier"]),
+            new(ContextOverlayRole.Subject, subjWord.OriginalIndex, subjWord.Token.Start, subjWord.Token.Length,
+                copular.SubjectHeadReadings.Order().ToArray(),
+                [pronounSubj ? "pronoun_subject_clause_mismatch" : "nominal_subject_clause_mismatch"])
+        ];
+        if (copular.IsConditional && copular.ConditionalParticipleWordIndex >= 0)
+        {
+            TokenView tailWord = slots[copular.ConditionalParticipleWordIndex].Word;
+            roles.Add(new(ContextOverlayRole.NominalContext, tailWord.OriginalIndex, tailWord.Token.Start, tailWord.Token.Length,
+                copular.ConditionalParticipleReadings.Order().ToArray(), ["clause_fusion_copular_participle"]));
+        }
+        if (copular.SubjectPhrase is { } phrase)
+        {
+            for (int m = 0; m < phrase.Participants.Count - 1; m++)
+            {
+                var member = phrase.Participants[m];
+                if (!member.Word.UsesGraph && member.RoleReadings.Count > 0)
+                {
+                    roles.Add(new(ContextOverlayRole.Attribute, member.Word.OriginalIndex, member.Word.Token.Start,
+                        member.Word.Token.Length, member.RoleReadings.Order().ToArray(), ["clause_fusion_nominal_modifier"]));
+                }
+            }
+        }
+        agreement.Add(new(predWord.OriginalIndex, Selectable: false, AgreementLane, Score: 0,
+            canonicalKey(roles), roles, ["compound_subj_participle_mismatch"]));
+    }
+
+    private static bool HasCleanCopularTerminalTail(TextAnalysis analysis, SentenceSpan sentence, WordSlot[] slots)
+    {
+        if (slots.Length == 0) return false;
+        TokenAnalysis last = slots[^1].Word.Token;
+        ReadOnlySpan<char> tail = analysis.Text.AsSpan(
+            last.Start + last.Length,
+            sentence.Start + sentence.Length - last.Start - last.Length).Trim();
+        foreach (char c in tail)
+        {
+            if (!SentenceBoundaryDetector.IsSentenceTerminator(c))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool HasCommaDelimitedVocativeInSentence(SentenceClauseMap map, CancellationToken ct)
+    {
+        if (FindVocativeAddresseeGender(map, ct) is not null)
+            return true;
+        WordSlot[] slots = map.Slots;
+        for (int k = 0; k < slots.Length; k++)
+        {
+            if (!HasVocativeReading(slots[k])) continue;
+            if (k > 0 && map.HasCommaBetween(k - 1, k) || k + 1 < slots.Length && map.HasCommaBetween(k, k + 1))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsDegreeIntensifierWord(string canonical) =>
+        canonical is "много" or "изключително" or "съвсем" or "напълно" or "твърде" or "особено" or "доста";
+
+    private static bool IsCopularTemporalPair(TokenView modifier, TokenView noun) =>
+        modifier.CanonicalText is "всеки" or "всяка" or "всяко" or "цял" or "цяла" or "целия" or "цялата" or
+            "миналата" or "последната" or "следващата" or "тази" &&
+        noun.CanonicalText is "ден" or "нощ" or "вечер" or "сутрин" or "седмица" or "година" or "месец" or "зима" or "лято";
+
+    private static bool IsDemonstrativeDeterminerReading(TokenView word, ReadingView row) =>
+        Guard.TryGetDeterminerAxes(word, row, out _) && Norm(row.Lemma) is "този" or "онзи";
+
+    private static bool IsCopularAttributeModifier(ReadingView row) =>
+        row.Category == Category.Adjective && row.Features.PartOfSpeech == MorphologicalPartOfSpeech.Adjective &&
+            Guard.HasNominalAxes(row.Features) ||
+        Guard.IsMeasuredPassiveAttribute(row.Features) ||
+        Guard.IsMeasuredPresentActiveAttribute(row.Features) ||
+        Guard.TryGetOrdinalAxes(row, out _);
 
     private static bool TryAddCopularOrLinkingPredicativeMismatch(
         SentenceClauseMap map,

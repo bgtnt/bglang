@@ -338,6 +338,7 @@
     "tests/BgLang.Public.Tests/FutureReflexivePackageTests.cs",
     "tests/BgLang.Public.Tests/ConditionalCopulaPackageTests.cs",
     "tests/BgLang.Public.Tests/ConditionalPredicatePackageTests.cs",
+    "tests/BgLang.Public.Tests/CopularWordOrderPackageTests.cs",
     "tests/BgLang.Web.Tests/FinitePredicateHttpTests.cs",
     "src/BgLang.Contracts/Kernel/ConstructionIndexEvidence.cs",
     "src/BgLang.Contracts/Kernel/DeclaredVerbTypeCatalog.cs",
