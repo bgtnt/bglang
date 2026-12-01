@@ -8,7 +8,7 @@ namespace BgLang.Core;
 
 internal static class PredicativeGrammarEvidence
 {
-    internal enum DependentKind { Adjective, PassiveParticiple, ActiveParticiple }
+    internal enum DependentKind { Adjective, PassiveParticiple, ActiveParticiple, AdjectiveOrPassiveParticiple }
 
     internal sealed record ControllerBinding(Word Head, int[] Rows, bool Competing,
         NominalStructuralProjection.Binding? Phrase = null, IReadOnlyList<TextReadingReference>? Markers = null,
@@ -21,6 +21,9 @@ internal static class PredicativeGrammarEvidence
         NominalStructuralProjection.Binding? CompetingTail = null)
     {
         internal bool SuppressDirectPredicativeDiagnostic { get; init; }
+        internal bool UnresolvedLexicalObjectRole { get; init; }
+        internal bool CoordinatedControllerNumberUnresolved { get; init; }
+        internal bool PostposedNominalBoundaryProven { get; init; }
         internal bool Competing => Controller?.Competing == true || Dependents.Any(part => part.Competing);
         internal int GroupStart => Math.Min(Finite.Token.Start, Dependents.Min(part => part.Word.Token.Start));
         internal int Start => Math.Min(Controller?.Address?.Token.Start ?? GroupStart,
@@ -45,17 +48,17 @@ internal static class PredicativeGrammarEvidence
              NominalGrammarRules.PassiveParticipleId or NominalGrammarRules.AnalyticFiniteId or
              NominalGrammarRules.ActiveControllerId or NominalGrammarRules.AuxiliaryParticipleId);
 
-    internal static Dictionary<int, int>? PostPredicativeSubjectFirstTokens(IReadOnlyList<Frame> frames)
+    internal static Dictionary<int, NominalStructuralProjection.Binding>? PostPredicativeSubjects(IReadOnlyList<Frame> frames)
     {
-        Dictionary<int, int>? map = null;
+        Dictionary<int, NominalStructuralProjection.Binding>? map = null;
         foreach (Frame frame in frames)
         {
-            if (!frame.Competing &&
+            if ((!frame.Competing || frame.PostposedNominalBoundaryProven) &&
                 frame.Controller?.Phrase is { } ctrlPhrase &&
-                frame.Dependents.Any(d => d.Kind == DependentKind.Adjective &&
-                                          d.Word.Token.Start < ctrlPhrase.Start))
+                frame.Dependents.Any(d => d.Kind is DependentKind.Adjective or DependentKind.AdjectiveOrPassiveParticiple &&
+                    (d.Word.Token.Start < ctrlPhrase.Start || ctrlPhrase.Bridges.Any(b => b.Conjunction is not null || b.PossessiveClitic is not null))))
             {
-                (map ??= [])[ctrlPhrase.Head.Word.OriginalIndex] = ctrlPhrase.Participants[0].Word.OriginalIndex;
+                (map ??= [])[ctrlPhrase.Head.Word.OriginalIndex] = ctrlPhrase;
             }
         }
         return map;
@@ -825,6 +828,7 @@ internal static class PredicativeGrammarEvidence
             {
                 DependentKind.ActiveParticiple => NominalGrammarRules.ActiveControllerId,
                 DependentKind.PassiveParticiple => NominalGrammarRules.PassiveParticipleId,
+                DependentKind.AdjectiveOrPassiveParticiple => NominalGrammarRules.PredicativeNominalId,
                 _ => NominalGrammarRules.CopularAdjectiveId
             };
             // A singular vocative can identify one member of a plural addressee. Its grammatical gender
@@ -851,7 +855,7 @@ internal static class PredicativeGrammarEvidence
         var adjective = new Dependent(
             words[owned.PredicativeWordIndex],
             owned.PredicativeReadings,
-            DependentKind.Adjective,
+            owned.MixedAdjectivePassiveReadings ? DependentKind.AdjectiveOrPassiveParticiple : DependentKind.Adjective,
             owned.PredicativeCompeting);
         IReadOnlyList<Dependent> dependents = owned.IsConditional
             ? Array.AsReadOnly(new[]
@@ -867,9 +871,17 @@ internal static class PredicativeGrammarEvidence
         int[] finiteRows = owned.MatchingFiniteReadings.Length > 0
             ? owned.MatchingFiniteReadings
             : owned.CopulaFiniteReadings;
-        return new Frame(finite, finiteRows, dependents, controller)
+        var nominalMarkers = owned.SubjectPhrase?.Bridges.Where(b => b.Conjunction is not null || b.PossessiveClitic is not null)
+            .SelectMany(b => b.WitnessReadings.Select(r => new TextReadingReference((b.Conjunction ?? b.PossessiveClitic)!.OriginalIndex, r)))
+            .ToArray();
+        return new Frame(finite, finiteRows, dependents, controller, nominalMarkers)
         {
-            SuppressDirectPredicativeDiagnostic = owned.IsConditional || owned.IsInvertedOrSpacedSimple
+            SuppressDirectPredicativeDiagnostic = owned.IsConditional || owned.IsInvertedOrSpacedSimple,
+            UnresolvedLexicalObjectRole = owned.PredicativeObjectUnresolved,
+            CoordinatedControllerNumberUnresolved = owned.CoordinatedSubjectNumberUnresolved,
+            // A competing lexical role does not erase this independently bound definite NP.
+            // Keep a compatible prenominal reading ("болни новите деца") available, however.
+            PostposedNominalBoundaryProven = owned.PostposedNominalBoundaryProven
         };
     }
 
@@ -928,8 +940,11 @@ internal static class PredicativeGrammarEvidence
                 relation.Competing ? TextGrammarAssessment.Ambiguous : status, Array.AsReadOnly(conflicts),
                 !relation.Competing && status == TextGrammarAssessment.Mismatch ? repairs : [],
                 conditionalAddress ? "address_number_gender_unresolved" : polite ? "polite_singular_address_possible" :
+                relation.Competing && relation.UsesController && frame.CoordinatedControllerNumberUnresolved
+                    ? "coordinated_subject_number_unresolved" :
                 relation.Competing ? relation.Part.Kind == DependentKind.Adjective
-                    ? "competing_predicative_role" : "competing_predicate_group" : status == TextGrammarAssessment.Mismatch && repairs.Count == 0
+                    ? frame.UnresolvedLexicalObjectRole ? "unresolved_lexical_object_role" : "competing_predicative_role"
+                    : "competing_predicate_group" : status == TextGrammarAssessment.Mismatch && repairs.Count == 0
                     ? "no_verified_single_token_repair" : null);
         }
     }
@@ -955,6 +970,14 @@ internal static class PredicativeGrammarEvidence
                 bool unboundFinite = frame.FiniteRows.Length > 0 && word == frame.Finite && frame.Controller is null;
                 if (editsHead && form.IntroducedFullArticle == false || unboundFinite && form.Readings.Any(replacement =>
                     rows.Any(row => word.Readings[row].Features.Person != replacement.Features.Person))) continue;
+                if (frame.Dependents.Any(part => part.Word == word && part.Kind == DependentKind.AdjectiveOrPassiveParticiple))
+                {
+                    // A neutral repair must retain an owner-bound replacement for each original lexical interpretation.
+                    var replacementWord = word with { CanonicalText = BulgarianTextNormalizer.NormalizeKey(form.Surface) };
+                    if (rows.Any(row => !form.Readings.Any(replacement =>
+                        BulgarianTextNormalizer.NormalizeKey(word.Readings[row].Lemma) == BulgarianTextNormalizer.NormalizeKey(replacement.Lemma) &&
+                        GrammarRepairForms.SameOutsideConstraint(word, word.Readings[row], replacementWord, replacement, axes)))) continue;
+                }
                 var changed = form.Readings.Select(row => row.Features).ToArray();
                 var phrase = frame.Controller?.Phrase;
                 if (editsHead && phrase is not null)

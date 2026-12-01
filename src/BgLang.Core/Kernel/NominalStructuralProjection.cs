@@ -12,6 +12,7 @@ internal static class NominalStructuralProjection
         ContextLanes.TokenView? Conjunction = null)
     {
         internal IReadOnlyList<int> WitnessReadings { get; init; } = [];
+        internal ContextLanes.TokenView? PossessiveClitic { get; init; }
     }
     internal sealed record Binding(int Start, int Length, IReadOnlyList<Member> Participants,
         IReadOnlyList<Bridge> Bridges, IReadOnlyList<Member>? AdverbialModifiers = null)
@@ -52,7 +53,7 @@ internal static class NominalStructuralProjection
     internal static Binding? BindHead(string text, SentenceSpan sentence, IReadOnlyList<TokenAnalysis> sourceTokens,
         IReadOnlyList<ContextLanes.TokenView> words, int headWordIndex, CancellationToken ct, bool exactContiguous = false,
         bool allowDegreeGraph = false, bool allowPossessiveCliticBridge = false, bool allowArticledDeterminer = false,
-        int minWordIndex = 0)
+        int minWordIndex = 0, bool allowPersonalPossessiveClitics = false)
     {
         ct.ThrowIfCancellationRequested();
         if (sentence.Start < 0 || sentence.Length < 0 || (long)sentence.Start + sentence.Length > text.Length)
@@ -104,7 +105,9 @@ internal static class NominalStructuralProjection
                 }
             }
             if (allowPossessiveCliticBridge && current == reversed[^1].WordIndex && current >= minWordIndex + 2 &&
-                ContextEvidenceGuards.IsPossessiveBridgeClitic(words[current - 1].CanonicalText) &&
+                (ContextEvidenceGuards.IsPossessiveBridgeClitic(words[current - 1].CanonicalText) ||
+                 allowPersonalPossessiveClitics && BulgarianFunctionWords.HasAny(words[current - 1].CanonicalText,
+                     FunctionWordClasses.PossessiveOrDativeClitic)) &&
                 words[current - 1].Complete && !words[current - 1].UsesGraph && words[current - 1].Readings.Count > 0 &&
                 Whitespace(words[current - 1], words[current]) &&
                 reversed.All(m => m.RoleReadings.Count > 0 && m.RoleReadings.All(ri =>
@@ -129,9 +132,17 @@ internal static class NominalStructuralProjection
                         ContextEvidenceGuards.TryGetOrdinalAxes(cliticMod.Word.Readings[ri], out var ord) &&
                             ord.Article is MorphologicalArticle.Definite or MorphologicalArticle.Full or MorphologicalArticle.Short))
                 {
+                    ContextLanes.TokenView clitic = words[current - 1];
+                    int[] possessiveRows = Enumerable.Range(0, clitic.Readings.Count).Where(r => clitic.Readings[r].Features is
+                        { PartOfSpeech: MorphologicalPartOfSpeech.Pronoun, IsShortForm: true,
+                          HasConflictingFeatures: false, HasUnrecognizedFeatures: false }).ToArray();
+                    if (allowPersonalPossessiveClitics && possessiveRows.Length == 0) break;
                     int from = cliticMod.Word.Token.Start + cliticMod.Word.Token.Length;
-                    bridges.Add(new(BridgeKind.Whitespace, from, words[current].Token.Start - from, words[current - 1].OriginalIndex));
-                    reversed.Add(cliticMod); current -= 2; break;
+                    bridges.Add(new(BridgeKind.Whitespace, from, words[current].Token.Start - from, clitic.OriginalIndex)
+                        { PossessiveClitic = clitic, WitnessReadings = possessiveRows });
+                    reversed.Add(cliticMod); current -= 2;
+                    if (allowPersonalPossessiveClitics) continue;
+                    break;
                 }
             }
             break;

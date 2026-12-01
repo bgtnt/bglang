@@ -42,7 +42,11 @@ internal static class SyntaxRoleCalculator
         int SubjectHeadWordIndex,
         ImmutableArray<int> SubjectReadingIndices,
         int PredicativeWordIndex,
-        ImmutableArray<int> PredicativeReadingIndices);
+        ImmutableArray<int> PredicativeReadingIndices)
+    {
+        internal ImmutableArray<Support> SubjectMembers { get; init; } = [];
+        internal ImmutableArray<Support> SubjectMarkers { get; init; } = [];
+    }
     internal sealed record Resolution(Route Route, int PredicateWordIndex, ImmutableArray<Support> Provenance)
     {
         internal IReadOnlyList<ContextOverlayRoleSelection> SelectedRoles { get; init; } = [];
@@ -148,6 +152,7 @@ internal static class SyntaxRoleCalculator
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (clauseMap?.Slots[i].RequestVerbWordIndex is not >= 0 &&
+                    resolution.Copular?.SubjectMarkers.Any(s => s.TokenIndex == words[i].TokenIndex) != true &&
                     NominalPossessiveAt(i) && Nominal(i - 1) && Bridge(i - 1, i) &&
                     !(imperative is { } cluster && (cluster.FirstWordIndex <= i && i <= cluster.LastWordIndex ||
                         i == resolution.FusionSubjectWordIndex)))
@@ -278,8 +283,11 @@ internal static class SyntaxRoleCalculator
                 if (resolution.FusionPredicateWordIndex != p || resolution.FusionSubjectWordIndex != head ||
                     !Valid(first) || first > head || first <= p && p < head)
                     first = head;
-                Emit(Role.Subject, Rule.BasicSubject, first, head, [target],
-                    head < p && Chain(head, p) ? BoundaryContext(head, p, predicateSupport) : [predicateSupport]);
+                var copular = resolution.Copular;
+                bool ownedNominal = copular?.SubjectHeadWordIndex == head && !copular.SubjectMembers.IsEmpty;
+                Emit(Role.Subject, Rule.BasicSubject, first, head, ownedNominal ? copular!.SubjectMembers : [target],
+                    (head < p && Chain(head, p) ? BoundaryContext(head, p, predicateSupport) : ImmutableArray.Create(predicateSupport))
+                        .AddRange(ownedNominal ? copular!.SubjectMarkers : []));
                 subjectBefore |= head < p;
                 postNominalHandled |= first > p;
                 subjectEmitted = true;
@@ -309,11 +317,16 @@ internal static class SyntaxRoleCalculator
                     !(copSubj.SubjectFirstWordIndex <= p && p < head)
                     ? copSubj.SubjectFirstWordIndex : head;
                 var targets = ImmutableArray.CreateBuilder<Support>(head - first + 1);
-                for (int i = first; i < head; i++)
-                    targets.Add(words[i].Projection.Length == 0 && !WeakTitle(i) ? Surface(i) : NominalRef(i));
-                targets.Add(new(words[head].TokenIndex, copSubj.SubjectReadingIndices, Basis.TypedFeatures));
+                if (!copSubj.SubjectMembers.IsEmpty) targets.AddRange(copSubj.SubjectMembers);
+                else
+                {
+                    for (int i = first; i < head; i++)
+                        targets.Add(words[i].Projection.Length == 0 && !WeakTitle(i) ? Surface(i) : NominalRef(i));
+                    targets.Add(new(words[head].TokenIndex, copSubj.SubjectReadingIndices, Basis.TypedFeatures));
+                }
                 Emit(Role.Subject, Rule.BasicSubject, first, head, targets.ToImmutable(),
-                    head < p && Chain(head, p) ? BoundaryContext(head, p, predicateSupport) : [predicateSupport]);
+                    (head < p && Chain(head, p) ? BoundaryContext(head, p, predicateSupport) : ImmutableArray.Create(predicateSupport))
+                        .AddRange(copSubj.SubjectMarkers));
                 subjectBefore = head < p;
                 postNominalHandled = first > p;
             }
@@ -452,6 +465,15 @@ internal static class SyntaxRoleCalculator
                 postNominalHandled = true;
             }
         }
+        if (resolution.Copular is { } ownedSubject)
+            foreach (Support marker in ownedSubject.SubjectMarkers)
+            {
+                int at = WordIndex(marker.TokenIndex);
+                if (Valid(at) && marker.ReadingIndices.All(r => words[at].Projection[r].Features is
+                    { PartOfSpeech: MorphologicalPartOfSpeech.Pronoun, IsShortForm: true }))
+                    Emit(Role.Possessive, Rule.NominalPossessive, at, at, [marker],
+                        [new(words[ownedSubject.SubjectHeadWordIndex].TokenIndex, ownedSubject.SubjectReadingIndices, Basis.TypedFeatures)]);
+            }
         int objectStart = Math.Max(p, imperative?.LastWordIndex ?? -1) + 1;
         if (imperative.HasValue && postNominalHandled && resolution.FusionSubjectWordIndex == objectStart)
         {
@@ -561,6 +583,7 @@ internal static class SyntaxRoleCalculator
             void ObjectClitic(int i, ImmutableArray<int> readings)
             {
                 if (readings.IsEmpty || i == requestObject || (!coordinated && !InPredicateClause(i))) return;
+                if (resolution.Copular?.SubjectMarkers.Any(s => s.TokenIndex == words[i].TokenIndex) == true) return;
                 if (coordinated)
                 {
                     // A preceding noun can host a possessive clitic («моливът ми е тук»).

@@ -1312,6 +1312,8 @@ internal sealed class SentenceClauseMap
         ClauseBoundary currentBoundary = InitialSegmentBoundary(slots, remaining, prepByPrep,
             initiallySubordinate ? initialPos : 0);
         bool antecedentOnlyRelative = false;
+        Dictionary<int, HashSet<int>>? modifierCoordinators = null;
+        int[]? nextNominalHeads = null;
 
         for (int p = 1; p < remaining.Length; p++)
         {
@@ -1334,7 +1336,9 @@ internal sealed class SentenceClauseMap
             bool subBreak = IsClauseIntroducer(cur.Word, cur.Active) || multiWordSub;
             bool coordBreak = IsCoordinatingConjunction(cur) &&
                 (commaBefore || SegmentedVerbAllowsCoordSplit(analysis, slots, remaining, p, prepByPrep) &&
-                    !ContinuesCoordinatedNominal(analysis, sentence, words, slots, remaining, p, spaceNext, ct));
+                    !ContinuesCoordinatedNominal(analysis, sentence, words, slots, remaining, p, spaceNext, ct) &&
+                    !ContinuesCoordinatedModifiers(analysis, sentence, words, slots, remaining, p,
+                        modifierCoordinators ??= [], ref nextNominalHeads, ct));
             bool preposedSubComma = segStart == 0 && commaBefore && initiallySubordinate;
             bool independentPunctuation = curIdx == prevIdx + 1 &&
                 (HasOnlyBoundaryPunctuation(analysis, slots[prevIdx].Word, cur.Word, ';') ||
@@ -1745,6 +1749,47 @@ internal sealed class SentenceClauseMap
             return true;
         return c is "след" or "преди" or "тъй" && secondIdx >= 0 &&
                slots[secondIdx].Word.CanonicalText is "като" or "да";
+    }
+
+    private static bool ContinuesCoordinatedModifiers(
+        TextAnalysis analysis, SentenceSpan sentence, IReadOnlyList<TokenView> words, WordSlot[] slots,
+        int[] remaining, int conjPos, Dictionary<int, HashSet<int>> cache, ref int[]? nextHeads, CancellationToken ct)
+    {
+        if (conjPos == 0 || conjPos + 2 >= remaining.Length || slots[remaining[conjPos]].Word.CanonicalText != "и") return false;
+        if (nextHeads is null)
+        {
+            nextHeads = new int[remaining.Length];
+            int next = -1;
+            for (int p = remaining.Length - 1; p >= 0; p--)
+            {
+                ct.ThrowIfCancellationRequested();
+                nextHeads[p] = next;
+                if (!slots[remaining[p]].Quoted && HasNominalHeadReading(slots[remaining[p]])) next = remaining[p];
+            }
+        }
+        int head = nextHeads[conjPos];
+        if (head < 0) return false;
+        if (!cache.TryGetValue(head, out HashSet<int>? conjunctions))
+        {
+            cache[head] = conjunctions = [];
+            var binding = NominalStructuralProjection.BindHead(analysis.Text, sentence, analysis.Tokens, words, head, ct,
+                allowPossessiveCliticBridge: true, allowPersonalPossessiveClitics: true);
+            var first = binding?.Participants.FirstOrDefault(m => m.RoleReadings.Count > 0 && m.RoleReadings.All(r => m.Word.Readings[r].Features.Article is
+                MorphologicalArticle.Definite or MorphologicalArticle.Full or MorphologicalArticle.Short));
+            if (binding is not null && first is not null)
+            {
+                binding = binding with { Start = first.Word.Token.Start,
+                    Length = binding.Start + binding.Length - first.Word.Token.Start,
+                    Participants = binding.Participants.SkipWhile(m => m.WordIndex < first.WordIndex).ToArray(),
+                    Bridges = binding.Bridges.Where(b => b.Start >= first.Word.Token.Start).ToArray() };
+                if (binding.Participants.All(m => !slots[m.WordIndex].Quoted) &&
+                    NominalStructuralProjection.Measure(binding, ct) is { } measured &&
+                    measured.Heads.Any(h => h.Attributes.All(a => a.Length > 0)))
+                    foreach (var bridge in binding.Bridges)
+                        if (bridge.Conjunction is { } conjunction) conjunctions.Add(conjunction.OriginalIndex);
+            }
+        }
+        return conjunctions.Contains(words[remaining[conjPos]].OriginalIndex);
     }
 
     private static bool ContinuesCoordinatedNominal(

@@ -329,6 +329,10 @@ export const GRAMMAR_RULE_META = {
     code: 'R4', title: 'Съгласуване на страдателното причастие с групата на подлога',
     controllerRole: 'групата на подлога', dependentRole: 'страдателното причастие'
   },
+  'grammar.agreement.predicative_nominal.v1': {
+    code: 'R4', title: 'Съгласуване на сказуемното определение с групата на подлога',
+    controllerRole: 'групата на подлога', dependentRole: 'прилагателното или страдателното причастие'
+  },
   'grammar.agreement.active_participle_controller.v1': {
     code: 'R4', title: 'Съгласуване на деятелното причастие с групата на подлога',
     controllerRole: 'групата на подлога', dependentRole: 'причастието на -л'
@@ -666,6 +670,7 @@ export function renderGrammarReview(data, doc) {
         : match.reason === 'address_number_gender_unresolved' ? 'При обръщение към едно лице с установен род'
         : match.reason === 'competing_predicate_group' ? 'При прочит като глаголна група'
         : match.reason === 'competing_predicative_role' ? 'При прочит със сказуемно прилагателно'
+        : match.reason === 'unresolved_lexical_object_role' ? 'При прочит със сказуемно прилагателно. Ролята на възможното допълнение не е установена.'
         : 'При прочит като една именна група';
       list.append(node('li', scope + ' · „' + data.text.slice(match.start, match.start + match.length) +
         '“ · ' + rules.get(match.ruleId).explanation));

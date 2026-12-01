@@ -18,6 +18,44 @@ public sealed partial class PublicPackageTests
     private const string SharedSubjectRule = "clause_fusion_shared_subject.v1";
     private const string SharedSubjectCondition = "shared_subject_coordination_conditional";
 
+    [TestMethod, TestCategory("FullPackage")]
+    [DataRow("."), DataRow("!"), DataRow("?"), DataRow("")]
+    public void Sentence_terminators_do_not_establish_a_shared_subject_for_finite_coordination(string ending)
+    {
+        string text = "Учителят обяснява и записваме в тетрадките" + ending;
+        foreach ((bool includeUnknown, TextContextOptions options) in GovernedNominalProfiles())
+        {
+            TextAnalysis analysis = session.AnalyzeText(text, includeUnknown, options, default);
+            TextDiagnostic warning = analysis.Diagnostics.Single(d => d.Code == "productive_morphology_agreement_mismatch");
+            Assert.AreEqual(SharedSubjectRule, warning.RuleId, text);
+            Assert.AreEqual((20, 9), (warning.Start, warning.Length), text);
+            AssertSharedSubjectWarning(analysis, warning);
+            AssertImperativeOriginalEvidence(analysis);
+            Assert.AreEqual("обяснява", analysis.Tokens[analysis.Syntax!.Sentences.Single().PredicateTokenIndex!.Value].Text, text);
+            Assert.IsTrue(analysis.Syntax.Sentences.Single().Candidates.Any(c => c.Role == TextSyntaxRole.Subject &&
+                c.Start == 0 && c.Length == 8), text);
+            if (options.IncludeGrammarEvidence)
+            {
+                TextGrammarMatch match = analysis.Grammar!.Matches.Single(m => m.RuleId == SharedSubjectRule);
+                Assert.AreEqual(SharedSubjectCondition, match.Reason, text);
+                Assert.AreEqual(TextGrammarAssessment.Mismatch, match.Assessment, text);
+                Assert.IsEmpty(match.Repairs, text);
+            }
+
+            string independent = "Учителят обяснява и ние записваме в тетрадките" + ending;
+            TextAnalysis separate = session.AnalyzeText(independent, includeUnknown, options, default);
+            Assert.IsFalse(separate.Diagnostics.Any(d => d.Code == "productive_morphology_agreement_mismatch"), independent);
+            // The existing independent exact-agreement lane requires a terminated sentence.
+            // The unterminated shared-subject target above does not extend that separate contract.
+            string firstMismatch = "Учителят обясняваме" + (ending.Length == 0 ? "." : ending);
+            TextAnalysis direct = session.AnalyzeText(firstMismatch, includeUnknown, options, default);
+            TextDiagnostic first = direct.Diagnostics.Single(d => d.Code == "productive_morphology_agreement_mismatch");
+            Assert.AreEqual("closed_exact_agreement.v1", first.RuleId, firstMismatch);
+            Assert.AreEqual((9, 10), (first.Start, first.Length), firstMismatch);
+            AssertImperativeOriginalEvidence(direct);
+        }
+    }
+
     // Literal UTF-16 ranges and scope controls are independent of the analyzer's selections.
     // An omitted subject can change between clauses: the new warning remains conditional.
     [TestMethod, TestCategory("FullPackage")]
@@ -1327,6 +1365,101 @@ public sealed partial class PublicPackageTests
         }
     }
 
+    [TestMethod, TestCategory("FullPackage")]
+    [DataRow("Спят зимен сън.")]
+    [DataRow("Спят спокоен сън.")]
+    [DataRow("Спят сън.")]
+    [DataRow("Спят дълбок сън.")]
+    [DataRow("Спят мъртвешки сън.")]
+    [DataRow("Спят непробуден сън.")]
+    [DataRow("Спи дълбок сън.")]
+    [DataRow("Спаха спокоен сън.")]
+    [DataRow("Спяха дълбок сън.")]
+    [DataRow("Ще спят зимен сън.")]
+    [DataRow("Не спят дълбок сън.")]
+    [DataRow("Спали са зимен сън.")]
+    [DataRow("Спи сънища.")]
+    [DataRow("Спят тежки сънища.")]
+    public void Cognate_nominal_rival_keeps_postverbal_role_unassessed(string text)
+    {
+        foreach ((bool includeUnknown, TextContextOptions options) in GovernedNominalProfiles())
+        {
+            TextAnalysis analysis = session.AnalyzeText(text, includeUnknown, options, default);
+            int head = analysis.Tokens.Select((token, index) => (token, index))
+                .Single(t => t.token.Text is "сън" or "сънища").index;
+            Assert.IsFalse(analysis.Diagnostics.Any(d => d.Code == "productive_morphology_agreement_mismatch"), text);
+            var sentence = analysis.Context!.Sentences.Single();
+            Assert.IsFalse(sentence.SelectedRoles.Concat(sentence.Candidates.SelectMany(c => c.Roles))
+                .Any(r => r.Role == TextContextRole.Subject && r.TokenIndex == head), text);
+            Assert.IsFalse(analysis.Syntax!.Sentences.SelectMany(s => s.Candidates)
+                .Any(c => c.Role == TextSyntaxRole.Subject && c.Targets.Any(t => t.TokenIndex == head)), text);
+            // Existing BasicObject records are role candidates, including in the baseline
+            // SourceScan route. Keep their witnesses without promoting an uncertain role.
+            foreach (TextSyntaxCandidate candidate in analysis.Syntax.Sentences.SelectMany(s => s.Candidates)
+                         .Where(c => c.Role == TextSyntaxRole.Object && c.Targets.Any(t => t.TokenIndex == head)))
+            {
+                Assert.AreEqual("BasicObject", candidate.RuleId, text);
+                Assert.IsTrue(candidate.Targets.All(t => t.Basis == "ExactCategory" && t.Readings.Count > 0), text);
+            }
+            if (options.IncludeGrammarEvidence)
+                Assert.IsFalse(analysis.Grammar!.Matches.Any(m => m.RuleId == "clause_fusion_agreement.v1" &&
+                    m.ControllerTokenIndices.Contains(head) &&
+                    m.Assessment is TextGrammarAssessment.Compatible or TextGrammarAssessment.Mismatch), text);
+            if (text is "Спят зимен сън." or "Спят спокоен сън.")
+                Assert.IsTrue(sentence.Candidates.Any(c => !c.Selectable && c.AuthorityLane == "clause_fusion_agreement.v1" &&
+                    c.Roles.Any(r => r.Role == TextContextRole.NominalContext && r.TokenIndex == head &&
+                        r.EvidenceCodes.Contains("postverbal_nominal_role_unassessed"))), text);
+            AssertImperativeOriginalEvidence(analysis);
+        }
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
+    [DataRow("Спят дете.", "дете", true)]
+    [DataRow("Спи дете.", "дете", false)]
+    [DataRow("Котката спят.", "Котката", true)]
+    [DataRow("Сънят спят.", "Сънят", true)]
+    [DataRow("Сънят спи.", "Сънят", false)]
+    [DataRow("Спят зимният сън.", "сън", true)]
+    [DataRow("Спи зимният сън.", "сън", false)]
+    [DataRow("Изчезват спокоен сън.", "сън", true)]
+    [DataRow("Изчезва спокоен сън.", "сън", false)]
+    public void Cognate_nominal_rival_preserves_independently_supported_subjects(
+        string text, string subject, bool mismatch)
+    {
+        foreach ((bool includeUnknown, TextContextOptions options) in GovernedNominalProfiles())
+        {
+            TextAnalysis analysis = session.AnalyzeText(text, includeUnknown, options, default);
+            int head = analysis.Tokens.Select((token, index) => (token, index))
+                .Single(t => t.token.Text == subject).index;
+            Assert.AreEqual(mismatch, analysis.Diagnostics.Any(d => d.Code == "productive_morphology_agreement_mismatch"), text);
+            var sentence = analysis.Context!.Sentences.Single();
+            Assert.IsTrue(sentence.SelectedRoles.Concat(sentence.Candidates.SelectMany(c => c.Roles))
+                .Any(r => r.Role == TextContextRole.Subject && r.TokenIndex == head), text);
+            AssertImperativeOriginalEvidence(analysis);
+        }
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
+    [DataRow("Маркирайте спокоен сън.", null)]
+    [DataRow("Спят два часа.", null)]
+    [DataRow("Спят зимния си сън.", null)]
+    [DataRow("Мечките спят зимен сън.", "Мечките")]
+    public void Cognate_nominal_rival_preserves_other_roles_and_temporal_controls(string text, string? allowedSubject)
+    {
+        foreach ((bool includeUnknown, TextContextOptions options) in GovernedNominalProfiles())
+        {
+            TextAnalysis analysis = session.AnalyzeText(text, includeUnknown, options, default);
+            Assert.IsFalse(analysis.Diagnostics.Any(d => d.Code == "productive_morphology_agreement_mismatch"), text);
+            Assert.IsFalse(analysis.Context!.Sentences.SelectMany(s => s.SelectedRoles)
+                .Any(r => r.Role == TextContextRole.Subject &&
+                        analysis.Tokens[r.TokenIndex].Text != allowedSubject), text);
+            if (text == "Маркирайте спокоен сън." && options.IncludeAdditionalRoleHeuristics)
+                Assert.IsTrue(analysis.Syntax!.Sentences.SelectMany(s => s.Candidates)
+                    .Any(c => c.Role == TextSyntaxRole.Object && c.Targets.Any(t => analysis.Tokens[t.TokenIndex].Text == "сън")), text);
+            AssertImperativeOriginalEvidence(analysis);
+        }
+    }
+
     [TestMethod]
     public void Opening_finite_and_se_keep_the_group_without_assigning_every_nominal_as_subject()
     {
@@ -2432,7 +2565,7 @@ public sealed partial class PublicPackageTests
         // 1. Preserve all 12 prior rules; the conditional shared-subject construction adds exactly one catalog entry.
         TextAnalysis temporal = session.AnalyzeText("Вчера гостът ще дойде навреме.", false, options, default);
         TextGrammarRule[] previousRules = temporal.Grammar!.Rules.Where(r => r.Id != SharedSubjectRule).ToArray();
-        Assert.HasCount(12, previousRules);
+        Assert.HasCount(13, previousRules);
         CollectionAssert.AreEqual(new[]
         {
             "local_exact_attribute_agreement.v1", "grammar.article.first_prepositional_nominal_member.v1",
@@ -2440,9 +2573,10 @@ public sealed partial class PublicPackageTests
             "grammar.agreement.copular_finite.v1", "grammar.agreement.copular_adjective.v1",
             "grammar.agreement.passive_participle.v1", "grammar.agreement.analytic_finite.v1",
             "grammar.agreement.active_participle_controller.v1", "grammar.agreement.auxiliary_active_participle.v1",
-            "clause_fusion_agreement.v1", "grammar.full_article.clause_subject.v1"
+            "clause_fusion_agreement.v1", "grammar.full_article.clause_subject.v1",
+            "grammar.agreement.predicative_nominal.v1"
         }, previousRules.Select(r => r.Id).ToArray());
-        Assert.HasCount(13, temporal.Grammar.Rules);
+        Assert.HasCount(14, temporal.Grammar.Rules);
         TextGrammarRule sharedSubject = temporal.Grammar.Rules.Single(r => r.Id == SharedSubjectRule);
         Assert.AreEqual("productive_morphology_agreement_mismatch", sharedSubject.DiagnosticCode);
         Assert.AreEqual(TextGrammarConstraint.PersonNumber, sharedSubject.Constraint);
@@ -2719,7 +2853,8 @@ public sealed partial class PublicPackageTests
     [DataRow("Майсторът затворите прозореца на стаята.", "затворите", "productive_morphology_agreement_mismatch", "clause_fusion_agreement.v1", "Майсторът|затворите")]
     [DataRow("Директорът не ни приемете в кабинета.", "приемете", "productive_morphology_agreement_mismatch", "clause_fusion_agreement.v1", "Директорът|приемете")]
     [DataRow("Учителят и директорът обсъди новата програма.", "обсъди", "productive_morphology_agreement_mismatch", "clause_fusion_agreement.v1", "Учителят|и|директорът|обсъди")]
-    [DataRow("Моят колега разчита на нея и работехме с тях.", "работехме", "productive_morphology_agreement_mismatch", "clause_fusion_agreement.v1", "Моят|колега|работехме")]
+    // The original warning/readings remain; a final period does not prove the omitted subject's identity.
+    [DataRow("Моят колега разчита на нея и работехме с тях.", "работехме", "productive_morphology_agreement_mismatch", "clause_fusion_shared_subject.v1", "Моят|колега|работехме")]
     [DataRow("Книгата, която чета сега, са много интересна.", "са", "productive_morphology_agreement_mismatch", "clause_fusion_agreement.v1", "Книгата|са")]
     [DataRow("Голямата стая до малката кухня, който гледа към двора, е светла.", "който", "pronoun_case_governance_mismatch", "clause_fusion_agreement.v1", "кухня|който")]
     // I3: Clitic-doubled OVS, raising трябва да, initial PP + се + PostNP, & monotransitive theta-saturation

@@ -266,6 +266,66 @@ public sealed class SyntaxTreeProjectionTests
     }
 
     [TestMethod]
+    public void Nominal_possessive_edge_requires_original_short_possessive_and_a_typed_head_in_the_same_subject_group()
+    {
+        TextAnalysis input = Text("🙂 новите ми ученици.", "🙂", "новите", "ми", "ученици", ".");
+        WordReading dative = Reading("ми", "аз", "Лично_местоимение:90,Дателен,Кратка");
+        WordReading possessive = Reading("ми", "мой", "Притежателно_местоимение:106,Мъжки,Кратка");
+        input = input with { Tokens = input.Tokens.Select((t, i) => i is 1 or 2 or 3 ? t with
+        {
+            Analysis = new(t.Text, t.Text, i == 2 ? [dative, possessive] :
+                [Reading(t.Text, t.Text, i == 1 ? "Прилагателно:76,членувано,мн.ч." : "Съществително:14,Мъжки,мн.ч.")], null)
+        } : t).ToArray() };
+        TextSyntaxSupport Typed(int token, int reading = 0) => new(token, "TypedFeatures", [new(token, reading)]);
+        TextSyntaxCandidate group = new(TextSyntaxRole.Subject, "BasicSubject", 3, 17, [Typed(1), Typed(3)], []);
+        TextSyntaxCandidate role = new(TextSyntaxRole.Possessive, "NominalPossessive", 10, 2, [Typed(2, 1)], [Typed(3)]);
+        SyntaxTreeResult positive = Project(group, role);
+        SyntaxTreeEdge edge = positive.Edges.Single(e => e.Label == "nominal_possessive");
+        Assert.AreEqual((3, 2, "syntax", "candidate"), (edge.From, edge.To, edge.Source, edge.Status));
+        Assert.AreEqual((10, 2), (positive.Tokens[edge.To].Start, positive.Tokens[edge.To].Length));
+        Assert.IsTrue(edge.Supports.Any(s => s.TokenIndex == 2 && s.Readings.SequenceEqual(new[] { new TextReadingReference(2, 1) })));
+        foreach (TextSyntaxCandidate other in new[]
+        {
+            role with { Targets = [Typed(2)] }, // The real dative row is not a possessive witness.
+            role with { Targets = [new(2, "SurfaceRule", [])] },
+            role with { Context = [Typed(1)] }, // An adjective is not the licensed nominal head.
+            role with { Context = [Typed(3, 9)] },
+            role with { Context = [Typed(3), Typed(1)] },
+            role with { RuleId = "another_rule" }
+        })
+            Assert.IsFalse(Project(group, other).Edges.Any(e => e.Label == "nominal_possessive"));
+        Assert.IsFalse(Project(group with { Start = 13, Length = 7 }, role).Edges.Any(e => e.Label == "nominal_possessive"));
+        Assert.IsFalse(Project(group with { Targets = [Typed(1)] }, role).Edges.Any(e => e.Label == "nominal_possessive"));
+        Assert.IsFalse(Project(group with { Targets = [Typed(1), new(3, "SurfaceRule", [new(3, 0)])] }, role)
+            .Edges.Any(e => e.Label == "nominal_possessive"));
+
+        input = Text("новите ми ученици.\r\nновите ми ученици.",
+            "новите", "ми", "ученици", ".", "новите", "ми", "ученици", ".");
+        input = input with
+        {
+            Sentences = [new(0, 18), new(20, 18)],
+            Tokens = input.Tokens.Select((t, i) => t.Kind == TokenKind.Word ? t with
+            {
+                Analysis = new(t.Text, t.Text, i is 1 or 5 ? [dative, possessive] :
+                    [Reading(t.Text, t.Text, i is 0 or 4 ? "Прилагателно:76,членувано,мн.ч." : "Съществително:14,Мъжки,мн.ч.")], null)
+            } : t).ToArray()
+        };
+        TextSyntaxCandidate secondGroup = new(TextSyntaxRole.Subject, "BasicSubject", 20, 17, [Typed(4), Typed(6)], []);
+        TextSyntaxCandidate secondRole = new(TextSyntaxRole.Possessive, "NominalPossessive", 27, 2, [Typed(5, 1)], [Typed(6)]);
+        SyntaxTreeEdge repeated = Project(secondGroup, secondRole, 20, 18).Edges.Single(e => e.Label == "nominal_possessive");
+        Assert.AreEqual((6, 5), (repeated.From, repeated.To));
+        Assert.IsFalse(Project(secondGroup, secondRole).Edges.Any(e => e.Label == "nominal_possessive"),
+            "A widened supplied syntax sentence must not override the original CRLF sentence scopes.");
+        Assert.IsFalse(Project(secondGroup with { Start = 0, Length = 37, Targets = [Typed(0), Typed(2), Typed(4), Typed(6)] },
+            secondRole with { Context = [Typed(2)] }).Edges.Any(e => e.Label == "nominal_possessive"),
+            "A repeated word in the earlier sentence is not the licensed head of this occurrence.");
+
+        SyntaxTreeResult Project(TextSyntaxCandidate subject, TextSyntaxCandidate marker, int syntaxStart = 0, int? syntaxLength = null) =>
+            SyntaxTreeProjection.Build(input with { Syntax = new("syntax.v2", true, null,
+                [new(syntaxStart, syntaxLength ?? input.Text.Length, "Calculated", "SourceScan", null, [subject, marker])], []) });
+    }
+
+    [TestMethod]
     public void Unbound_surface_only_and_group_role_context_remain_evidence_without_directed_edges()
     {
         TextAnalysis analysis = Text("Тя ми се доверява.", "Тя", "ми", "се", "доверява", ".");
@@ -392,6 +452,81 @@ public sealed class SyntaxTreeProjectionTests
         Assert.AreEqual(1, tree.Diagnostics.Single().Length);
         Assert.AreEqual("person_number", tree.Diagnostics.Single().Code);
         Assert.AreEqual("partial", tree.Status);
+    }
+
+    [TestMethod]
+    [DataRow("competing_predicative_role")]
+    [DataRow("unresolved_lexical_object_role")]
+    public void Conditional_copular_disagreement_qualifies_only_original_bound_conflicting_edges(string reason)
+    {
+        const string rule = "grammar.agreement.copular_adjective.v1";
+        TextAnalysis input = Text("🙂 Те биха били сляп.", "🙂", "Те", "биха", "били", "сляп", ".");
+        input = input with { Tokens = input.Tokens.Select((token, index) => index is 1 or 4
+            ? token with { Analysis = new(token.Text, token.Text,
+                [Reading(token.Text, token.Text, index == 1 ? "Лично_местоимение:97,мн.ч." : "Прилагателно:81,Мъжки")], null) }
+            : token).ToArray() };
+        TextGrammarMatch original = new(rule, 3, 17, [1], [4], TextGrammarAssessment.Ambiguous,
+            [new(4, [new(4, 0)], [new(1, 0)])], [], reason);
+
+        SyntaxTreeResult qualified = Project(original);
+        SyntaxTreeEdge edge = qualified.Edges.Single();
+        Assert.AreEqual((1, 4, "grammar_constraint", "ambiguous", rule), (edge.From, edge.To, edge.Label, edge.Status, edge.RuleId));
+        Assert.AreEqual("copular_disagreement_if_copular", edge.Qualification);
+        Assert.AreEqual((16, 4), (qualified.Tokens[4].Start, qualified.Tokens[4].Length));
+        using (JsonDocument wire = JsonDocument.Parse(JsonSerializer.Serialize(qualified, HttpContract.Json)))
+            Assert.AreEqual("copular_disagreement_if_copular", wire.RootElement.GetProperty("edges")[0].GetProperty("qualification").GetString());
+
+        foreach (TextGrammarMatch negative in new[]
+        {
+            original with { Conflicts = [] }, // The same ambiguous role can have compatible features.
+            original with { Assessment = TextGrammarAssessment.Mismatch },
+            original with { Reason = "another_ambiguity" },
+            original with { RuleId = "another_rule" },
+            original with { Conflicts = [new(4, [new(4, 9)], [new(1, 0)])] },
+            original with { Conflicts = [new(4, [new(1, 0)], [new(1, 0)])] },
+            original with { Conflicts = [new(4, [new(4, 0)], [new(4, 0)])] },
+            original with { DependentTokenIndices = [3] },
+            original with { Start = 6, Length = 14 }, // Target retained but its original controller excluded.
+            original with { Start = 16, Length = 1 }
+        })
+        {
+            SyntaxTreeResult tree = Project(negative);
+            Assert.IsTrue(tree.Edges.All(e => e.Qualification is null));
+            Assert.IsFalse(JsonSerializer.Serialize(tree, HttpContract.Json).Contains("\"qualification\"", StringComparison.Ordinal));
+        }
+
+        // Equal words on another line retain their own original controller/target occurrences.
+        input = Text("Те биха били сляп.\r\nТе биха били сляп.",
+            "Те", "биха", "били", "сляп", ".", "Те", "биха", "били", "сляп", ".");
+        input = input with
+        {
+            Sentences = [new(0, 18), new(20, 18)],
+            Tokens = input.Tokens.Select((token, index) => index is 0 or 3 or 5 or 8
+                ? token with { Analysis = new(token.Text, token.Text,
+                    [Reading(token.Text, token.Text, index is 0 or 5 ? "Лично_местоимение:97,мн.ч." : "Прилагателно:81,Мъжки")], null) }
+                : token).ToArray()
+        };
+        TextGrammarMatch second = new(rule, 20, 17, [5], [8], TextGrammarAssessment.Ambiguous,
+            [new(8, [new(8, 0)], [new(5, 0)])], [], reason);
+        SyntaxTreeEdge repeated = Project(second).Edges.Single();
+        Assert.AreEqual((5, 8, "copular_disagreement_if_copular"), (repeated.From, repeated.To, repeated.Qualification));
+        TextGrammarMatch staleController = second with { ControllerTokenIndices = [0],
+            Conflicts = [new(8, [new(8, 0)], [new(0, 0)])] };
+        Assert.IsNull(Project(staleController).Edges.Single().Qualification);
+        Assert.IsNull(Project(staleController with { Start = 0, Length = 37 }).Edges.Single().Qualification,
+            "A hull across sentences must not turn a foreign repeated controller into local copular evidence.");
+
+        SyntaxTreeResult Project(TextGrammarMatch match)
+        {
+            TextAnalysis analysis = input with { Grammar = new("grammar.v1",
+                [new(match.RuleId, "productive_predicative_agreement_mismatch", "NP COP ADJ", TextGrammarConstraint.NumberGender,
+                    "Съгласуване в копулния прочит.", "section", "https://ibl.bas.bg")], [match]) };
+            SyntaxTreeResult result = SyntaxTreeProjection.Build(analysis);
+            Assert.IsEmpty(result.Diagnostics);
+            Assert.IsEmpty(result.ConflictWarnings);
+            Assert.IsEmpty(result.Suggestions);
+            return result;
+        }
     }
 
     [TestMethod]

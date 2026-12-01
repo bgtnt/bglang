@@ -11,6 +11,7 @@ internal static class NominalGrammarRules
     internal const string ShortArticleId = "grammar.short_article.exact_prepositional_group.v1";
     internal const string CopularFiniteId = "grammar.agreement.copular_finite.v1";
     internal const string CopularAdjectiveId = "grammar.agreement.copular_adjective.v1";
+    internal const string PredicativeNominalId = "grammar.agreement.predicative_nominal.v1";
     internal const string PassiveParticipleId = "grammar.agreement.passive_participle.v1";
     internal const string AnalyticFiniteId = "grammar.agreement.analytic_finite.v1";
     internal const string ActiveControllerId = "grammar.agreement.active_participle_controller.v1";
@@ -67,7 +68,10 @@ internal static class NominalGrammarRules
             "ЯВЕН ПОДЛОГ ГГ И ГГ", TextGrammarConstraint.PersonNumber,
             "Ако координираните сказуеми имат общ подлог, всяка лична форма трябва да се съгласува с него по лице и число. Възможен е и отделен неизразен подлог.",
             "П. Осенова, К. Симов, „Формална граматика на българския език“, § 5.2, с. 57–58",
-            "https://bultreebank.org/wp-content/uploads/2017/04/FormalGrammarBG.pdf#page=57")
+            "https://bultreebank.org/wp-content/uploads/2017/04/FormalGrammarBG.pdf#page=57"),
+        new(PredicativeNominalId, PredicativeCode, "ЯВЕН ПОДЛОГ КОПУЛА ПРИЛАГАТЕЛНО ИЛИ ПРИЧАСТИЕ", TextGrammarConstraint.NumberGender,
+            "И при прочит като прилагателно, и при прочит като страдателно причастие формата се съгласува с подлога по число и установим род.",
+            PredicativeSource, PredicativeUrl)
     ]);
 
     internal sealed record AttributeMatch(NominalStructuralProjection.Binding Binding,

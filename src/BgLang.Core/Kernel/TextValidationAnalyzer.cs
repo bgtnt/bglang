@@ -107,7 +107,9 @@ internal static class TextValidationAnalyzer
             if (word.Token.Text.IndexOfAny(['-', '/', '.']) >= 0)
                 diagnostics.AddRange(AnalyzeCompoundShape(analysis.Text, word.Token.Start, word.Token.Length, cancellationToken));
         }
-        List<(int Start, int End)>? commaQuotes = null;
+        List<(int Start, int End)> commaQuotes = commas is null ? [] : TextPredicateLinkAnalyzer.QuoteSpans(analysis.Text, cancellationToken,
+            protectBackticks: true, includeNested: true);
+        var commaQuoteScopes = CommaQuoteScopes(analysis.Tokens, commaQuotes, cancellationToken);
         foreach (SentenceSpan sentence in analysis.Sentences)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -117,7 +119,7 @@ internal static class TextValidationAnalyzer
                 AddCoordinatedArticle(analysis.Text, sentence, sentenceWords, context, syntax, exactLookup, diagnostics, cancellationToken);
             AddIntensifier(analysis.Text, sentenceWords, suppressedSpans, diagnostics, unavailable, cancellationToken);
             if (commas is not null)
-                AddCommas(analysis.Text, sentence, sentenceWords, commas, unavailable, ref commaQuotes, cancellationToken);
+                AddCommas(analysis.Text, sentence, sentenceWords, commas, unavailable, commaQuotes, commaQuoteScopes, cancellationToken);
             if (fragments is not null)
             {
                 if (!syntax.Available)
@@ -1367,6 +1369,21 @@ internal static class TextValidationAnalyzer
             }
         }
         MorphologyEvidenceProjection.View? originalRelationMorphology = null;
+        TextContextEvidence? originalContext = null;
+        IReadOnlyList<SentenceClauseMap?>? originalClauseMaps = null;
+        IReadOnlyList<IReadOnlyList<ClauseFusionAnalyzer.CopularAdjectiveClause>>? originalOwnedCopular = null;
+        TextContextEvidence RebindOriginalContext()
+        {
+            if (originalContext is not null) return originalContext;
+            // Recompute ownership with the original lexical/verb authority; never trust the claimed frames.
+            var rebound = TextContextAnalyzer.CalculateWithArtifacts(analysis, options, ct,
+                originalRelationMorphology ??= MorphologyEvidenceProjection.Create(analysis, ct),
+                verbFrames: verbFrames, postverbalDirectObjectMaxRatio: postverbalDirectObjectMaxRatio,
+                directObjectFrame: directObjectFrame, lookup: exactLookup, verbAuthority: verbAuthority);
+            originalClauseMaps = rebound.ClauseMaps;
+            originalOwnedCopular = rebound.OwnedCopularBySentence;
+            return originalContext = rebound.Context;
+        }
         static bool ReboundLane(string? lane) =>
             lane is ClauseFusionAnalyzer.SelectionLane or ClauseFusionAnalyzer.AgreementLane
                 or ClauseFusionAnalyzer.SharedSubjectCoordinationRule
@@ -1401,10 +1418,7 @@ internal static class TextValidationAnalyzer
 
             bool HasClaim(string lane) => claimedRoles.Any(c => c.Candidate.AuthorityLane == lane) ||
                 analysis.Diagnostics.Any(d => d.RuleId == lane);
-            originalRelationMorphology = MorphologyEvidenceProjection.Create(analysis, ct);
-            var (measured, _) = TextContextAnalyzer.Calculate(analysis, options, ct, originalRelationMorphology,
-                verbFrames: verbFrames, postverbalDirectObjectMaxRatio: postverbalDirectObjectMaxRatio,
-                directObjectFrame: directObjectFrame, lookup: exactLookup, verbAuthority: verbAuthority);
+            TextContextEvidence measured = RebindOriginalContext();
             var bySpan = measured.Sentences.ToLookup(sentence => (sentence.Start, sentence.Length));
             foreach (var claim in claimedRoles)
             {
@@ -1468,15 +1482,21 @@ internal static class TextValidationAnalyzer
             (expected.Readings ?? []).SequenceEqual(diagnostic.Readings ?? []) &&
             (expected.GraphReadings ?? []).SequenceEqual(diagnostic.GraphReadings ?? []);
         IReadOnlyList<PredicativeGrammarEvidence.Frame>? predicativeFrames = null;
+        IReadOnlyList<PredicativeGrammarEvidence.Frame> RebindOriginalPredicativeFrames()
+        {
+            if (predicativeFrames is not null) return predicativeFrames;
+            _ = RebindOriginalContext();
+            return predicativeFrames = PredicativeGrammarEvidence.Bind(analysis,
+                originalRelationMorphology!, includeNominalReview: true, ct,
+                sharedClauseMaps: originalClauseMaps, precomputedCopularClauses: originalOwnedCopular);
+        }
         TextDiagnostic[] predicativeDiagnostics = analysis.Diagnostics.Where(PredicativeGrammarEvidence.IsDiagnostic).ToArray();
         if (predicativeDiagnostics.Length > 0)
         {
             RequireOriginalRoleSource(analysis, "Predicative agreement", ct);
             if (!SentenceBoundaryDetector.Split(analysis.Text, analysis.Tokens, analysis.ReadingInventory).SequenceEqual(analysis.Sentences))
                 throw new ArgumentException("Predicative agreement needs the original sentence edges.");
-            predicativeFrames = PredicativeGrammarEvidence.Bind(analysis,
-                originalRelationMorphology ??= MorphologyEvidenceProjection.Create(analysis, ct), includeNominalReview: true, ct);
-            var expected = predicativeFrames.SelectMany(PredicativeGrammarEvidence.Diagnostics).ToArray();
+            var expected = RebindOriginalPredicativeFrames().SelectMany(PredicativeGrammarEvidence.Diagnostics).ToArray();
             foreach (var diagnostic in predicativeDiagnostics)
             {
                 ct.ThrowIfCancellationRequested();
@@ -1495,7 +1515,7 @@ internal static class TextValidationAnalyzer
             TextDiagnostic[] expectedAttributes = oldAttributes.Concat(
                 TextContextAnalyzer.LocalAttributeAgreementDiagnostics(analysis, ct,
                     originalRelationMorphology ??= MorphologyEvidenceProjection.Create(analysis, ct), includeOpenNominal: includeOpenNominal,
-                    predicativeFrames: predicativeFrames).Where(d =>
+                    predicativeFrames: RebindOriginalPredicativeFrames()).Where(d =>
                     !oldTargets.Contains((d.Code, d.Start, d.Length)))).ToArray();
             foreach (TextDiagnostic diagnostic in attributeDiagnostics)
             {
@@ -1721,8 +1741,33 @@ internal static class TextValidationAnalyzer
         return true;
     }
 
+    private static Dictionary<int, int>? CommaQuoteScopes(IReadOnlyList<TokenAnalysis> tokens,
+        List<(int Start, int End)> quotes, CancellationToken ct)
+    {
+        if (quotes.Count == 0) return null;
+        Dictionary<int, int> scopes = [];
+        Stack<int> active = new();
+        int next = 0;
+        // Bind each original word once to its innermost quote; quoted mentions cannot borrow outside verbs.
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (tokens[i].Kind != TokenKind.Word) continue;
+            int start = tokens[i].Start;
+            while (next < quotes.Count && quotes[next].Start <= start)
+            {
+                while (active.Count > 0 && quotes[active.Peek()].End <= quotes[next].Start) active.Pop();
+                active.Push(next++);
+            }
+            while (active.Count > 0 && quotes[active.Peek()].End <= start) active.Pop();
+            if (active.Count > 0) scopes.Add(i, active.Peek());
+        }
+        return scopes;
+    }
+
     private static void AddCommas(string text, SentenceSpan sentence, Word[] words,
-        List<TextValidationDiagnostic> output, List<string> unavailable, ref List<(int Start, int End)>? quotes, CancellationToken ct)
+        List<TextValidationDiagnostic> output, List<string> unavailable, List<(int Start, int End)> quotes,
+        Dictionary<int, int>? quoteScopes, CancellationToken ct)
     {
         for (int index = 1; index < words.Length; index++)
         {
@@ -1740,7 +1785,7 @@ internal static class TextValidationAnalyzer
             bool marker = reviewedMarker || trigger.Rows.Any(r => r.Features.PartOfSpeech == MorphologicalPartOfSpeech.Conjunction);
             if (!relative && !marker) { AddUnavailable(unavailable, "subordinate_comma:trigger_authority_unavailable"); continue; }
             int boundary = index;
-            int compound = key == "че" ? CompoundCheStart(text, words, index) : index;
+            int compound = key == "че" ? CompoundCheStart(text, sentence.Start, words, index) : index;
             int compoundQualifier = compound == index - 2 ? CommaQualifierStart(text, words, compound) : -1;
             if (compound < index)
             {
@@ -1761,7 +1806,6 @@ internal static class TextValidationAnalyzer
                         ? EmbeddedCompoundMatrix(text, words, compound, compoundQualifier, ct) : -1;
                     if (atBoundary || compound == index - 1 && !possibleAdverb || matrix >= 0)
                     {
-                        quotes ??= TextPredicateLinkAnalyzer.QuoteSpans(text, ct, protectBackticks: true);
                         if (!quotes.Any(q => q.Start <= trigger.Token.Start && q.End > firstWord.Start))
                         {
                             Word? follower = AddInternalComma(text, words, compound, index, end + gap.IndexOf(','), output, ct, matrix);
@@ -1793,8 +1837,10 @@ internal static class TextValidationAnalyzer
                 Bridge(text, words[boundary - 1].Token.Start + words[boundary - 1].Token.Length, first.Token.Start)) continue;
             if (reviewedMarker && boundary > 0 && Key(words[boundary - 1].Token.Text) is "а" or "но" or "че" &&
                 Bridge(text, words[boundary - 1].Token.Start + words[boundary - 1].Token.Length, first.Token.Start)) continue;
-            Word[] before = words[..boundary].Where(HasVerb).ToArray();
-            Word[] after = words[(index + 1)..].Where(HasVerb).ToArray();
+            int scope = quoteScopes?.GetValueOrDefault(trigger.Index, -1) ?? -1;
+            bool SameScope(Word word) => (quoteScopes?.GetValueOrDefault(word.Index, -1) ?? -1) == scope;
+            Word[] before = words[..boundary].Where(word => HasVerb(word) && SameScope(word)).ToArray();
+            Word[] after = words[(index + 1)..].Where(word => HasVerb(word) && SameScope(word)).ToArray();
             if (after.Length == 0 || (!relative && before.Length == 0)) continue;
             if (reviewedMarker && before.Concat(after).Any(word => !CompleteCommaRows(word, MorphologicalPartOfSpeech.Verb)))
             { AddUnavailable(unavailable, "subordinate_comma:reviewed_verb_authority_unavailable"); continue; }
@@ -1807,9 +1853,11 @@ internal static class TextValidationAnalyzer
         }
     }
 
-    private static int CompoundCheStart(string text, Word[] words, int index)
+    private static int CompoundCheStart(string text, int sentenceStart, Word[] words, int index)
     {
         string prefix = Key(words[index - 1].Token.Text);
+        if (prefix == "само" && HasSeparatorBefore(text, sentenceStart, words[index - 1].Token.Start))
+            return index - 1;
         if (prefix is "въпреки" or "макар" or "независимо") return index - 1;
         if (index < 2 || prefix is not ("случай" or "условие")) return index;
         var first = words[index - 2].Token;
@@ -1857,7 +1905,14 @@ internal static class TextValidationAnalyzer
         List<TextValidationDiagnostic> output, CancellationToken ct, int matrix = -1)
     {
         for (int i = first; i <= marker; i++)
-            if (!ExactCommaRows(words[i])) return null;
+        {
+            Word member = words[i];
+            // The literal adverb in само че shares its spelling with a vocative noun.
+            // Its complete noun reading stays in the evidence without deciding the punctuation.
+            bool literalAdverb = i == first && Key(member.Token.Text) == "само" &&
+                member.Rows.Any(r => r.Features.PartOfSpeech == MorphologicalPartOfSpeech.Adverb && !r.Features.HasUnrecognizedFeatures);
+            if (!ExactCommaRows(member, requireRecognizedFeatures: !literalAdverb)) return null;
+        }
         for (int i = marker + 1; i < words.Length; i++)
         {
             ct.ThrowIfCancellationRequested();
@@ -1874,9 +1929,9 @@ internal static class TextValidationAnalyzer
         return null;
     }
 
-    private static bool ExactCommaRows(Word word) => word.CanonicalSource &&
+    private static bool ExactCommaRows(Word word, bool requireRecognizedFeatures = true) => word.CanonicalSource &&
         word.Rows.Count > 0 && word.Rows.All(row => row.Features == row.Raw.Features && !row.Features.HasConflictingFeatures &&
-            !row.Features.HasUnrecognizedFeatures && Key(row.Raw.Form) == Key(word.Token.Text));
+            (!requireRecognizedFeatures || !row.Features.HasUnrecognizedFeatures) && Key(row.Raw.Form) == Key(word.Token.Text));
 
     private static bool CompleteCommaRows(Word word, MorphologicalPartOfSpeech category) => ExactCommaRows(word) &&
         word.Rows.All(row => (row.Features.PartOfSpeech == category || category == MorphologicalPartOfSpeech.Conjunction &&

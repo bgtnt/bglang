@@ -9,6 +9,8 @@ internal static class SyntaxTreeProjection
     internal static SyntaxTreeResult Build(TextAnalysis analysis)
     {
         ArgumentNullException.ThrowIfNull(analysis);
+        SyntaxTreeEditorialResult editorial = SyntaxTreeEditorialProjection.Build(analysis);
+        HashSet<(int Start, int Length)>? originalSentences = null;
         List<SyntaxTreeRole>[] roles = analysis.Tokens.Select(_ => new List<SyntaxTreeRole>()).ToArray();
         List<SyntaxTreeEdge> edges = [];
         List<string> reasons = ["local_evidence_only"];
@@ -39,15 +41,27 @@ internal static class SyntaxTreeProjection
                         bool typedClitic = target.Basis == "TypedFeatures" && target.Readings.Count > 0;
                         bool coordinated = candidate.Role == TextSyntaxRole.Predicate && candidate.RuleId == "CoordinatedPredicate" &&
                             TypedSupport(target) && candidate.Context.All(TypedSupport);
+                        bool nominalPossessive = candidate.Role == TextSyntaxRole.Possessive && candidate.RuleId == "NominalPossessive" &&
+                            (originalSentences ??= analysis.Sentences.Select(s => (s.Start, s.Length)).ToHashSet()).Contains((sentence.Start, sentence.Length)) &&
+                            candidate.Context.Count == 1 && OriginalSupport(target, MorphologicalPartOfSpeech.Pronoun, shortForm: true) &&
+                            OriginalSupport(carrier, MorphologicalPartOfSpeech.Noun) &&
+                            sentence.Candidates.Any(group => group.Role == TextSyntaxRole.Subject &&
+                                Contains(sentence.Start, sentence.Length, group.Start, group.Length) &&
+                                Contains(group.Start, group.Length, analysis.Tokens[target.TokenIndex].Start, analysis.Tokens[target.TokenIndex].Length) &&
+                                Contains(group.Start, group.Length, analysis.Tokens[carrier.TokenIndex].Start, analysis.Tokens[carrier.TokenIndex].Length) &&
+                                group.Targets.Any(t => t.TokenIndex == carrier.TokenIndex && OriginalSupport(t, MorphologicalPartOfSpeech.Noun) &&
+                                    t.Readings.Any(carrier.Readings.Contains)));
                         string? label = (candidate.Role, candidate.RuleId) switch
                         {
                             (TextSyntaxRole.Predicate, "CoordinatedPredicate") when coordinated => "coordinated_predicate",
                             (TextSyntaxRole.Object, "ImmediateClitic" or "ImperativeObjectClitic") when typedClitic && candidate.Context.Count == 1 => "object_clitic",
                             (TextSyntaxRole.ReflexiveClitic, "BoundReflexiveClitic") when typedClitic && candidate.Context.Count == 1 => "bound_reflexive_clitic",
+                            (TextSyntaxRole.Possessive, "NominalPossessive") when nominalPossessive => "nominal_possessive",
                             _ => null
                         };
                         if (label is not null)
-                            AddEdge(target.TokenIndex, carrier.TokenIndex, label, "candidate", "syntax",
+                            AddEdge(nominalPossessive ? carrier.TokenIndex : target.TokenIndex,
+                                nominalPossessive ? target.TokenIndex : carrier.TokenIndex, label, "candidate", "syntax",
                                 candidate.RuleId, alternative, [target, .. candidate.Context]);
                         if (coordinated && candidate.Context.Count == 2)
                             AddEdge(candidate.Context[1].TokenIndex, target.TokenIndex, "coordinating_conjunction",
@@ -149,15 +163,17 @@ internal static class SyntaxTreeProjection
                     TextGrammarAssessment.Ambiguous => "ambiguous",
                     _ => "unassessed"
                 };
+                bool conditionalCopular = editorial.ConditionalCopularMatches.Contains(matchIndex);
                 // All pairs belong to one constraint match, not independently measured dependency edges.
                 foreach (int controller in match.ControllerTokenIndices)
                     foreach (int dependent in match.DependentTokenIndices)
                         AddEdge(controller, dependent, "grammar_constraint", status, "grammar", match.RuleId,
-                            $"grammar:{matchIndex}", []);
+                            $"grammar:{matchIndex}", [], conditionalCopular &&
+                                match.Conflicts.Any(c => c.TokenIndex == dependent && c.ExpectedFrom.Any(r => r.TokenIndex == controller))
+                                    ? "copular_disagreement_if_copular" : null);
             }
 
         HashSet<int> linked = edges.SelectMany(edge => new[] { edge.From, edge.To }).ToHashSet();
-        SyntaxTreeEditorialResult editorial = SyntaxTreeEditorialProjection.Build(analysis);
         // Both public streams are ordered by original offsets; advance once instead of rescanning every sentence.
         int sentenceCursor = 0;
         SyntaxTreeToken[] tokens = analysis.Tokens.Select((token, index) =>
@@ -212,12 +228,19 @@ internal static class SyntaxTreeProjection
             RequireIndex(index);
             roles[index].Add(role);
         }
+        bool OriginalSupport(TextSyntaxSupport support, MorphologicalPartOfSpeech pos, bool shortForm = false) =>
+            TypedSupport(support) && support.GraphReadings is not { Count: > 0 } &&
+            (uint)support.TokenIndex < (uint)editorial.OriginalReadings.Length && support.Readings.Count > 0 &&
+            support.Readings.All(r => r.TokenIndex == support.TokenIndex && r.CompleteReadingIndex >= 0 &&
+                r.CompleteReadingIndex < editorial.OriginalReadings[support.TokenIndex].Count &&
+                editorial.OriginalReadings[support.TokenIndex][r.CompleteReadingIndex].Features is
+                    { HasConflictingFeatures: false, HasUnrecognizedFeatures: false } f && f.PartOfSpeech == pos && (!shortForm || f.IsShortForm == true));
         void AddEdge(int from, int to, string label, string status, string source, string? rule,
-            string alternative, IReadOnlyList<TextSyntaxSupport> supports)
+            string alternative, IReadOnlyList<TextSyntaxSupport> supports, string? qualification = null)
         {
             RequireIndex(from);
             RequireIndex(to);
-            if (from != to) edges.Add(new(from, to, label, status, source, rule, alternative, supports));
+            if (from != to) edges.Add(new(from, to, label, status, source, rule, alternative, supports) { Qualification = qualification });
         }
         void RequireIndex(int index)
         {
@@ -281,7 +304,11 @@ internal sealed record SyntaxTreeRole(string Role, string Status, string Source,
     public IEnumerable<int>? ContextTokenIndices => Context.Count == 0 ? null : Context.Select(s => s.TokenIndex).Distinct();
 }
 internal sealed record SyntaxTreeEdge(int From, int To, string Label, string Status, string Source, string? RuleId,
-    string Alternative, [property: JsonIgnore] IReadOnlyList<TextSyntaxSupport> Supports);
+    string Alternative, [property: JsonIgnore] IReadOnlyList<TextSyntaxSupport> Supports)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Qualification { get; init; }
+}
 internal sealed record SyntaxTreeSentence(int Index, int Start, int Length, string Status,
     IReadOnlyList<string> Reasons, IReadOnlyList<int> UnlinkedTokenIndices);
 internal sealed record SyntaxTreeDiagnostic(int Start, int Length, string Code, string? RuleId, string Message);

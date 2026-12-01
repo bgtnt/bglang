@@ -117,6 +117,8 @@ public sealed partial class PublicPackageTests
     [DataRow("И в случай, че спре, остани.", "в случай, че", "спре")]
     [DataRow("Тръгвам, но в случай, че спре, оставам.", "в случай, че", "спре")]
     [DataRow("Тръгвам, а при условие, че вали, оставам.", "при условие, че", "вали")]
+    [DataRow("Работя, само, че искам повече.", "само, че", "искам")]
+    [DataRow("Само, че искам повече.", "Само, че", "искам")]
     public void Compound_conjunction_reports_only_the_internal_comma_with_its_reading_witnesses(
         string text, string conjunction, string verb)
     {
@@ -300,6 +302,79 @@ public sealed partial class PublicPackageTests
         RequireConjunctionReportBaseline();
         var result = session.AnalyzeText(text, false, new() { IncludeSubordinateCommaDiagnostics = true }, default);
         Assert.IsFalse(result.Validation!.SubordinateCommaDiagnostics!.Any(d => d.Code == "spurious_comma_inside_compound_conjunction"));
+    }
+
+    [TestMethod]
+    [DataRow("Написах „че“ и прочетох текста.", "че", false)]
+    [DataRow("Написах „ако“ и прочетох текста.", "ако", false)]
+    [DataRow("„Написах «че» и прочетох текста.“", "че", false)]
+    [DataRow("„Написах «ако» и прочетох текста.“", "ако", false)]
+    [DataRow("Написах „че идва“ и прочетох текста.", "че", false)]
+    [DataRow("„Знам че“ и прочетох текста.", "че", false)]
+    [DataRow("„Знам“ че идва.", "че", false)]
+    [DataRow("„Знам че идва.“", "че", true)]
+    [DataRow("„Ще дойда ако ми пишеш.“", "ако", true)]
+    [DataRow("„Той каза «Знам че идва.»“", "че", true)]
+    [DataRow("„Знам че идва «дума».“", "че", true)]
+    [DataRow("„дума“ Знам че идва.", "че", true)]
+    [DataRow("Знам че идва „дума“.", "че", true)]
+    [DataRow("😀 Написах „че“ и прочетох текста. Знам че идва.", "че", true)]
+    public void Comma_predicate_witnesses_stay_in_the_same_quote_scope(string text, string marker, bool expected)
+    {
+        RequireConjunctionReportBaseline();
+        TextAnalysis ordinary = session.AnalyzeText(text);
+        TextAnalysis result = session.AnalyzeText(text, false, new() { IncludeSubordinateCommaDiagnostics = true }, default);
+        var diagnostics = result.Validation!.SubordinateCommaDiagnostics!;
+        Assert.HasCount(expected ? 1 : 0, diagnostics, text);
+        if (expected)
+        {
+            var advice = diagnostics.Single();
+            Assert.AreEqual(("missing_comma_before_subordinate_conjunction", text.LastIndexOf(marker, StringComparison.Ordinal), marker.Length),
+                (advice.Code, advice.Start, advice.Length));
+            Assert.IsNotEmpty(advice.Supports);
+        }
+        Assert.AreEqual(text, result.Text);
+        Assert.IsNull(ordinary.Validation!.SubordinateCommaDiagnostics);
+        Assert.AreEqual(System.Text.Json.JsonSerializer.Serialize(ordinary.ReadingInventory),
+            System.Text.Json.JsonSerializer.Serialize(result.ReadingInventory));
+    }
+
+    [TestMethod]
+    [DataRow("Работя, само че искам повече.", false)]
+    [DataRow("Работя — само че искам повече.", false)]
+    [DataRow("Само че искам повече.", false)]
+    [DataRow("Казах само, че ще дойда.", false)]
+    [DataRow("Казах само че ще дойда.", true)]
+    public void Adversative_samo_che_requires_a_source_boundary_without_rebinding_restrictive_samo(string text, bool expected)
+    {
+        RequireConjunctionReportBaseline();
+        TextAnalysis result = session.AnalyzeText(text, false, new() { IncludeSubordinateCommaDiagnostics = true }, default);
+        var diagnostics = result.Validation!.SubordinateCommaDiagnostics!;
+        Assert.HasCount(expected ? 1 : 0, diagnostics, text);
+        if (expected)
+            Assert.AreEqual(("missing_comma_before_subordinate_conjunction", text.IndexOf("че", StringComparison.Ordinal), 2),
+                (diagnostics.Single().Code, diagnostics.Single().Start, diagnostics.Single().Length));
+        Assert.AreEqual(text, result.Text);
+    }
+
+    [TestMethod]
+    public void Nested_quoted_clause_returns_only_its_own_predicate_and_marker_readings()
+    {
+        RequireConjunctionReportBaseline();
+        const string text = "😀 Той разказа „Чух «Знам че идва» и продължих“ и замълча.";
+        var result = session.AnalyzeText(text, false, new() { IncludeSubordinateCommaDiagnostics = true }, default);
+        var advice = result.Validation!.SubordinateCommaDiagnostics!.Single();
+        Assert.AreEqual(("missing_comma_before_subordinate_conjunction", text.IndexOf("че", StringComparison.Ordinal), 2),
+            (advice.Code, advice.Start, advice.Length));
+
+        var inventory = result.ReadingInventory!;
+        var expected = new[] { "Знам", "че", "идва" }.SelectMany(surface =>
+        {
+            var word = inventory.Occurrences.Single(item => item.Text == surface);
+            return Enumerable.Range(0, inventory.Sets[word.ReadingSetIndex].ResolvedReadings.Count)
+                .Select(i => new TextReadingReference(word.TokenIndex, i));
+        }).ToArray();
+        CollectionAssert.AreEqual(expected, advice.Supports.ToArray());
     }
 
     private static void RequireConjunctionReportBaseline()

@@ -1408,8 +1408,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 17648,
-      "sha256": "4f8758b3e457145a7c07c333de2b11a6c8c542245f4c7e9c1c3c2ba65bd78249"
+      "bytes": 17564,
+      "sha256": "8f726ff0c39a3ec66bea7ec460540cac6c1f270caeb31c10c560403e6d85dabb"
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
@@ -1443,8 +1443,8 @@
     },
     {
       "path": "apps/BgLang.Web/README.md",
-      "bytes": 14542,
-      "sha256": "213681e835ef349976edf6ecf7b3376ab57a9e0cf691826fab75e1853c3a1e7b"
+      "bytes": 14506,
+      "sha256": "479e84cd723bc5dd438999882534a139dcc0a7843b8f43dd53cf39458cedca21"
     },
     {
       "path": "apps/BgLang.Web/ResponseWriter.cs",
@@ -1473,13 +1473,13 @@
     },
     {
       "path": "apps/BgLang.Web/SyntaxTreeEditorialProjection.cs",
-      "bytes": 20249,
-      "sha256": "90e81fb4a38e9f6c3921912a800b28cb73691a99aeae9f3d383871b57244aeef"
+      "bytes": 21254,
+      "sha256": "e4edaa09b9e09d0f183016aedb2776aa669dc0b34e16480a5026479d7649bd77"
     },
     {
       "path": "apps/BgLang.Web/SyntaxTreeProjection.cs",
-      "bytes": 19491,
-      "sha256": "cb2e4c4532080f963f111ffa0d83a0af2ca4d6e0dbd95dd10068c48896e3b23d"
+      "bytes": 22391,
+      "sha256": "05242f908b629733b940055f0077e707f11ffdbd7806cae9c765165d70d21e66"
     },
     {
       "path": "apps/BgLang.Web/TextMatchProjection.cs",
@@ -1523,8 +1523,8 @@
     },
     {
       "path": "apps/BgLang.Web/wwwroot/demo-tree/graph.js",
-      "bytes": 20660,
-      "sha256": "bc7e978751fc7893a6424e0ca037c1d641ff30e952f8a07a3fe1f1d5f576aa8c"
+      "bytes": 22235,
+      "sha256": "a147034952253432a3504e2aacfce3457257c79148526665fc5e41c139021526"
     },
     {
       "path": "apps/BgLang.Web/wwwroot/demo-tree/index.html",
@@ -1563,8 +1563,8 @@
     },
     {
       "path": "apps/BgLang.Web/wwwroot/demo-tree/tree.js",
-      "bytes": 17211,
-      "sha256": "9d50b55187834f2c1b35017c80a1fe522d8766f73faf85366a4e9740ceb7efcd"
+      "bytes": 17296,
+      "sha256": "d125acde16084509846d09e6c5693bcaa5e29b3caa7b7fc9ed2b2963ca800950"
     },
     {
       "path": "apps/BgLang.Web/wwwroot/lib/signalr/LICENSE.txt",
@@ -1603,8 +1603,8 @@
     },
     {
       "path": "apps/BgLang.Web/wwwroot/live-client.js",
-      "bytes": 69006,
-      "sha256": "43b5d8f7be052444a8a70f42770a6e200c6cbe581c2ec479660593665381a607"
+      "bytes": 69585,
+      "sha256": "0dd8383830424aaaaa3921b1e0881ed7290f5a46ea6d76a9bc1a6c15a4346bb9"
     },
     {
       "path": "apps/BgLang.Web/wwwroot/live-demo.js",
@@ -1653,8 +1653,8 @@
     },
     {
       "path": "packaging/RELEASE-CANDIDATE.md",
-      "bytes": 22474,
-      "sha256": "262cf403bd76cc5a135ed79af7916c82f986f0230ba7de8dd7c6a33cb72697a8"
+      "bytes": 25322,
+      "sha256": "0a6846cca8dcabbf749ac76e043ecd739e471e06deb33f7734c7b4c526faf383"
     },
     {
       "path": "packaging/Verify-PublicConsumerJson.ps1",
@@ -2088,13 +2088,13 @@
     },
     {
       "path": "src/BgLang.Core/Kernel/NominalStructuralProjection.cs",
-      "bytes": 62898,
-      "sha256": "9354bbcd3aa5497ff93ffecd80e685ebf747f6318ee1fa48ccb76c7645963d01"
+      "bytes": 63865,
+      "sha256": "f08c9d61ca7c7553ede07771ca1e01657efe94c2f55deb6aef1294f9f679867c"
     },
     {
       "path": "src/BgLang.Core/Kernel/NominalGrammarRules.cs",
-      "bytes": 9579,
-      "sha256": "5ca54decbd0cfbc246ca185769f2c56c7475a3884b46b7a435c62b4bfbdeb58f"
+      "bytes": 10150,
+      "sha256": "3fe06c7abd167fb7b52ae9afc4b9b5e2edd5dad706479a8fadd62ea54d4447c2"
     },
     {
       "path": "src/BgLang.Core/Kernel/NominalGrammarEvidence.cs",
@@ -2103,13 +2103,13 @@
     },
     {
       "path": "src/BgLang.Core/Kernel/GrammarRepairForms.cs",
-      "bytes": 13684,
-      "sha256": "8802eaa9401d00746ac7e45f782ffb97cdaa5bd42c20e51c37d22a9630f8493e"
+      "bytes": 13685,
+      "sha256": "fd3872e5b0e86719922cbc426f76c5c9169b4c596028de1924e29027185a7c0a"
     },
     {
       "path": "src/BgLang.Core/Kernel/PredicativeGrammarEvidence.cs",
-      "bytes": 89852,
-      "sha256": "6c866616e41c381048ef4c6535196b222ff6b3d0ef5a3c191ab006a055591210"
+      "bytes": 92284,
+      "sha256": "4fe1b0c1f30354e16d434dd4596a66a9426e18f397aa0f5985d3f417f1f672b7"
     },
     {
       "path": "src/BgLang.Core/Kernel/ContextReadingProjection.cs",
@@ -2358,18 +2358,18 @@
     },
     {
       "path": "src/BgLang.Core/Kernel/SyntaxRoleCalculator.cs",
-      "bytes": 58731,
-      "sha256": "7983ece6afdeb52cf282945a509ec8346aa5af42b3eeae25208a99e91596d812"
+      "bytes": 60319,
+      "sha256": "16c2b9889e7e19b16e35fc1f258a0a86a80473927806f13069e4e4f50ab378e8"
     },
     {
       "path": "src/BgLang.Core/Kernel/TextContextAnalyzer.cs",
-      "bytes": 73078,
-      "sha256": "605aa5e26de14da5114f358c4938064129932d3b3537a54eb1497f8e1e8e0a74"
+      "bytes": 73912,
+      "sha256": "5708105677e42f7b65f66d3aee00d361d4077fc2721bab6c6397df4adc9d1c15"
     },
     {
       "path": "src/BgLang.Core/Kernel/TextNominalConstructionAnalyzer.cs",
-      "bytes": 15300,
-      "sha256": "c25b14bfff3b82ce0941450efdfa25712f9fdd7d25762f782589ef7112c27052"
+      "bytes": 14914,
+      "sha256": "4f54dd20dc86c22f59ba113010b3685315417870efec4c3286d85f8a49519dda"
     },
     {
       "path": "src/BgLang.Core/Kernel/TextMetricsAnalyzer.cs",
@@ -2383,8 +2383,8 @@
     },
     {
       "path": "src/BgLang.Core/Kernel/TextValidationAnalyzer.cs",
-      "bytes": 145131,
-      "sha256": "9a2ebf1017a14f32b92e245ea25dbc518d6e4a3aa6e1e95d6c25060b37890460"
+      "bytes": 148464,
+      "sha256": "8e3e9da01df51fb7ea651dee8419db212c4839c9b85dca4ae199900c46b0ca97"
     },
     {
       "path": "src/BgLang.Core/Kernel/UnknownMorphologyAnalyzer.cs",
@@ -2473,8 +2473,8 @@
     },
     {
       "path": "tests/BgLang.Web.Tests/SyntaxTreeProjectionTests.cs",
-      "bytes": 27988,
-      "sha256": "7f7b4591d00a7b1a519ce6cb90321b07bfd6043caf605a5b30db163d2c714da8"
+      "bytes": 37892,
+      "sha256": "7cf403038861d0b4fb744893fea6389f90dbdba076fde33b13f97f08cee4cff3"
     },
     {
       "path": "tests/BgLang.Web.Tests/Client/syntax-editor.test.mjs",
@@ -2493,8 +2493,8 @@
     },
     {
       "path": "tests/BgLang.Web.Tests/Client/syntax-graph.test.mjs",
-      "bytes": 13700,
-      "sha256": "b5ae17a144e9e6d443ba2d703b4f3e6955eef34c5a52e38d8a859dbc3e2d06a2"
+      "bytes": 18200,
+      "sha256": "e3d99d1c3697e092e040bbd1e2752674c83289b641d74fd68e2fefa31d015cb7"
     },
     {
       "path": "tests/BgLang.Web.Tests/Client/syntax-completion.test.mjs",
@@ -2613,8 +2613,8 @@
     },
     {
       "path": "tests/BgLang.Web.Tests/Client/live-demo.test.mjs",
-      "bytes": 194107,
-      "sha256": "014b07c9b674fba089d99fd1f3da5ea66999607ad183954227adee904d373889"
+      "bytes": 195391,
+      "sha256": "203111ff560c1fd90718f4736bfdecce535fafee579e8654650d55a870b52a26"
     },
     {
       "path": "tests/BgLang.Web.Tests/WebAdapterHttpTests.cs",
@@ -2758,8 +2758,8 @@
     },
     {
       "path": "tests/BgLang.Web.Tests/AgreementHttpTests.cs",
-      "bytes": 45450,
-      "sha256": "875261059a864a93d5d4812d470b323c6c27747ef057ddba49fd1de6ba8bbe59"
+      "bytes": 65406,
+      "sha256": "f848f70ebb50515a0d0dbf809a76e9c71ce00859f1dcd3deb4fc7844ed4570d0"
     },
     {
       "path": "tests/BgLang.Web.Tests/NominalConstructionHttpTests.cs",
@@ -2933,8 +2933,8 @@
     },
     {
       "path": "tests/BgLang.Public.Tests/NominalDiagnosticsPackageTests.cs",
-      "bytes": 72710,
-      "sha256": "d4f4a2d16f18123c7155ac60240d2f892f60c95a415f7d4eae685978bbedf6f3"
+      "bytes": 72767,
+      "sha256": "8ab60e86f65b94eed2d97de842a61428ffdc0f4946307f5d171aff5e6dc6f5f1"
     },
     {
       "path": "tools/check-md-links.mjs",
@@ -2953,8 +2953,8 @@
     },
     {
       "path": "tests/BgLang.Public.Tests/ReviewedConjunctionCommaPackageTests.cs",
-      "bytes": 24364,
-      "sha256": "43089e462fb2c0239c5475fa584233f23c09092e8f5706dcd6388af5591803f2"
+      "bytes": 29184,
+      "sha256": "1bf6b4af64f151a0f39d581943153c66f2e3f9ea10fe4de996a473f3071f0e2e"
     },
     {
       "path": "tests/BgLang.Web.Tests/InverseSpellingHttpTests.cs",
@@ -2968,8 +2968,8 @@
     },
     {
       "path": "src/BgLang.Core/Kernel/TextPredicateLinkAnalyzer.cs",
-      "bytes": 25264,
-      "sha256": "e329c0f28e058424f958c1647a64d82d72c80f87201460fbcb11025f0a11db14"
+      "bytes": 25503,
+      "sha256": "0d5179a14829b9ccd280992dfb98ae281aa26c27ac391c7844f20ab49aea3e0a"
     },
     {
       "path": "tests/Shared/FinitePredicateAcceptance.cs",
@@ -2993,8 +2993,8 @@
     },
     {
       "path": "tests/BgLang.Public.Tests/ConditionalCopulaPackageTests.cs",
-      "bytes": 11518,
-      "sha256": "48be5a4a8f270db2471a21d7582c689fc318c6a55645bc68b0c674df43330720"
+      "bytes": 11406,
+      "sha256": "99e31ae2cfdc1ac2d229f133e6090a1f810d11871ab7b17b859968965d4047ed"
     },
     {
       "path": "tests/BgLang.Public.Tests/ConditionalPredicatePackageTests.cs",
@@ -3003,8 +3003,8 @@
     },
     {
       "path": "tests/BgLang.Public.Tests/CopularWordOrderPackageTests.cs",
-      "bytes": 65783,
-      "sha256": "d43df361687862c097290cc6ec85be6a89729bb851ae69ea2ffbd9e1a86484f5"
+      "bytes": 105873,
+      "sha256": "5a0ee18956f5cde2f96e1d80fddfe5316da9d21d477291a499c1d239dfc35b61"
     },
     {
       "path": "tests/BgLang.Web.Tests/FinitePredicateHttpTests.cs",
@@ -3038,8 +3038,8 @@
     },
     {
       "path": "src/BgLang.Core/Kernel/ClauseFusionAnalyzer.cs",
-      "bytes": 492562,
-      "sha256": "810b362877cd658becea2deabc8fc5bb29b2a3b428893ed7d435d285d822c10d"
+      "bytes": 501820,
+      "sha256": "6aacb2c13dea18a899ce25a66f1972ca374c31051d309e1416ea3bf492f20e20"
     },
     {
       "path": "src/BgLang.Core/Kernel/BulgarianFunctionWords.cs",
@@ -3053,13 +3053,13 @@
     },
     {
       "path": "tests/BgLang.Public.Tests/NaturalSentenceFusionPackageTests.cs",
-      "bytes": 332494,
-      "sha256": "3708f57d7cb06264ffd32f9188cd8acca6f91a0827290dfaaa9180b06284b04b"
+      "bytes": 341730,
+      "sha256": "4988347fd07efe3ba1bb1e6283024a99a57ea3601658b228b852cdea45a718ed"
     },
     {
       "path": "src/BgLang.Core/Kernel/ClauseBoundary.cs",
-      "bytes": 121484,
-      "sha256": "01e697bc49ad9467129d414da4f318112bd19a05a695c1c36f4948e2d8e5c3f3"
+      "bytes": 124313,
+      "sha256": "5c85624e8462de741e73bd6c5d29d3ce89d952f98dfea77d1332a4b79b521498"
     },
     {
       "path": "src/BgLang.Core/Kernel/VerbalComplex.cs",

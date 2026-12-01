@@ -207,14 +207,15 @@ internal static class TextContextAnalyzer
                 words = words.Select(word => word.UsesGraph ? word with { Projection = [], GraphTags = [] } : word).ToImmutableArray();
                 var copularSyntax = copularMatrix is
                 {
-                    FiniteCompatibleWithSubject: true,
                     SubjectRoleProven: true
-                }
+                } && (copularMatrix.FiniteCompatibleWithSubject ||
+                      copularMatrix.SubjectPhrase?.Bridges.Any(b => b.Conjunction is not null || b.PossessiveClitic is not null) == true)
                     ? new SyntaxRoleCalculator.CopularBinding(
                         copularMatrix.FiniteCarrierWordIndex,
                         (copularMatrix.PredicativeCompeting
                             ? copularMatrix.MatchingCarrierReadings
-                            : copularMatrix.MatchingFiniteReadings).ToImmutableArray(),
+                            : copularMatrix.MatchingFiniteReadings.Length > 0 ? copularMatrix.MatchingFiniteReadings
+                            : copularMatrix.CopulaFiniteReadings).ToImmutableArray(),
                         copularMatrix.SubjectFirstWordIndex,
                         copularMatrix.SubjectHeadWordIndex,
                         copularMatrix.SubjectHeadReadings.ToImmutableArray(),
@@ -222,6 +223,14 @@ internal static class TextContextAnalyzer
                         copularMatrix.PredicativeCompeting
                             ? ImmutableArray<int>.Empty
                             : copularMatrix.PredicativeReadings.ToImmutableArray())
+                    {
+                        SubjectMembers = copularMatrix.SubjectPhrase?.Participants.Select(m => new SyntaxRoleCalculator.Support(
+                            m.Word.OriginalIndex, (m.WordIndex == copularMatrix.SubjectHeadWordIndex
+                                ? copularMatrix.SubjectHeadReadings : m.RoleReadings).ToImmutableArray(), SyntaxRoleCalculator.Basis.TypedFeatures)).ToImmutableArray() ?? [],
+                        SubjectMarkers = copularMatrix.SubjectPhrase?.Bridges.Where(b => b.Conjunction is not null || b.PossessiveClitic is not null)
+                            .Select(b => new SyntaxRoleCalculator.Support((b.Conjunction ?? b.PossessiveClitic)!.OriginalIndex,
+                                b.WitnessReadings.ToImmutableArray(), SyntaxRoleCalculator.Basis.TypedFeatures)).ToImmutableArray() ?? []
+                    }
                     : null;
                 SyntaxRoleCalculator.Route route = selected is null
                     ? matrixOwnedByCopular && copularSyntax is null
@@ -442,7 +451,7 @@ internal static class TextContextAnalyzer
         var competingTails = resolvedFrames
             .Select(frame => frame.CompetingTail).OfType<NominalStructuralProjection.Binding>()
             .Select(tail => (tail.Start, tail.Length)).ToHashSet();
-        var postPredicativeFirstTokens = PredicativeGrammarEvidence.PostPredicativeSubjectFirstTokens(resolvedFrames);
+        var postPredicativeSubjects = PredicativeGrammarEvidence.PostPredicativeSubjects(resolvedFrames);
         var protectedSpans = TextPredicateLinkAnalyzer.QuoteSpans(analysis.Text, ct, protectBackticks: true, protectBrackets: true);
         List<TextDiagnostic> output = [];
         int cursor = 0, previousEnd = 0, documentEnd = analysis.Text.AsSpan().TrimEnd().Length;
@@ -505,19 +514,9 @@ internal static class TextContextAnalyzer
             {
                 ct.ThrowIfCancellationRequested();
                 int minWord = 0;
-                if (postPredicativeFirstTokens is not null &&
-                    postPredicativeFirstTokens.TryGetValue(words[head].OriginalIndex, out int minTok))
-                {
-                    for (int w = 0; w <= head; w++)
-                    {
-                        if (words[w].OriginalIndex == minTok)
-                        {
-                            minWord = w;
-                            break;
-                        }
-                    }
-                }
-                var binding = NominalStructuralProjection.BindHead(analysis.Text, sentence, analysis.Tokens, words, head, ct,
+                NominalStructuralProjection.Binding? owned = postPredicativeSubjects?.GetValueOrDefault(words[head].OriginalIndex);
+                if (owned is not null) minWord = owned.Participants[0].WordIndex;
+                var binding = owned ?? NominalStructuralProjection.BindHead(analysis.Text, sentence, analysis.Tokens, words, head, ct,
                     exactContiguous: true, allowDegreeGraph: true, allowPossessiveCliticBridge: true, minWordIndex: minWord);
                 if (binding is null || binding.Participants.Count < 2)
                 {

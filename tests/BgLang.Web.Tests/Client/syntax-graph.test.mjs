@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url';
 const source = process.env.BGLANG_CLIENT_SOURCE_ROOT
   ? pathToFileURL(path.resolve(process.env.BGLANG_CLIENT_SOURCE_ROOT, 'apps/BgLang.Web/wwwroot/demo-tree/graph.js'))
   : new URL('../../../apps/BgLang.Web/wwwroot/demo-tree/graph.js', import.meta.url);
-const {renderGraph, roleName, edgeName, statusName} = await import(source.href);
+const {renderGraph, roleName, edgeName, statusName, edgeQualification} = await import(source.href);
 
 function fixture() {
   class Element {
@@ -59,11 +59,35 @@ test('Bulgarian labels distinguish local compatibility, alternatives and grammat
   assert.equal(edgeName('coordinating_conjunction'), 'Съчинителна връзка');
   assert.equal(edgeName('object_clitic'), 'Кратко допълнение към глагола');
   assert.equal(edgeName('bound_reflexive_clitic'), 'Възвратна частица към глагола');
+  assert.equal(edgeName('nominal_possessive'), 'Притежателна връзка');
   assert.equal(edgeName('conditional_auxiliary_participle'), 'Условно наклонение със спомагателен глагол и причастие');
   assert.equal(edgeName('conditional_auxiliary_participle_marker'), 'Част от глаголната група в условно наклонение');
   assert.equal(statusName('compatible'), 'Локално съвместимо');
   assert.equal(statusName('pending'), 'Очаква анализ');
   assert.equal(statusName('new_status'), 'new_status');
+});
+
+test('bound conditional copular disagreement stays qualified and ambiguous in the actual graph details', () => {
+  const {container} = fixture();
+  const qualified = edge(1, 4, {label:'grammar_constraint',status:'ambiguous',source:'grammar',
+    ruleId:'grammar.agreement.copular_adjective.v1',qualification:'copular_disagreement_if_copular'});
+  const message = 'При прочит с „съм“ прилагателното не се съгласува с подлога.';
+  assert.equal(edgeQualification(qualified),message);
+  renderGraph(container,[token(1,'Те'),token(4,'сляп')],[qualified]);
+  assert.match(text(arcs(container)[0]),/Нееднозначно/);
+  assert.match(arcs(container)[0].children.find(n=>n.tag==='path').attributes['marker-end'],/-ambiguous\)$/);
+  openDetails(container);
+  assert.ok(text(find(container,n=>n.tag==='li')[0]).includes(message));
+  assert.equal(find(container,n=>n.tag==='button' && n.textContent==='Приложи').length,0);
+  for (const alternative of [ {...qualified,status:'compatible'}, {...qualified,status:'conflict'},
+    {...qualified,status:'unassessed'}, {...qualified,label:'nominal_modifier'},
+    {...qualified,source:'syntax'}, {...qualified,ruleId:'grammar.agreement.passive_participle.v1'},
+    {...qualified,qualification:undefined}, {...qualified,qualification:'unknown'} ]) {
+    assert.equal(edgeQualification(alternative),'');
+    renderGraph(container,[token(1,'Те'),token(4,'слепи')],[alternative]);
+    openDetails(container);
+    assert.ok(!text(container).includes(message));
+  }
 });
 
 test('tokens use safe text, preserve occurrence indexes and support click, Enter and Space', () => {
@@ -82,6 +106,38 @@ test('tokens use safe text, preserve occurrence indexes and support click, Enter
   assert.deepEqual(selected, [7, 9, 11]); assert.equal(prevented, 2);
 });
 
+test('keyboard token pagination keeps focus on an enabled control in the new page', () => {
+  const {container, doc} = fixture();
+  renderGraph(container, Array.from({length: 96}, (_, index) => token(index)), []);
+  const control = label => find(container, node => node.tag === 'button' && node.textContent === label)[0];
+  control('Следващи думи →').focus();
+  click(container, 'Следващи думи →');
+  assert.equal(doc.activeElement, control('Следващи думи →'));
+  assert.equal(doc.activeElement.disabled, false);
+  click(container, 'Следващи думи →');
+  assert.equal(doc.activeElement, control('← Предишни думи'));
+  click(container, '← Предишни думи');
+  click(container, '← Предишни думи');
+  assert.equal(doc.activeElement, control('Следващи думи →'));
+});
+
+test('keyboard edge pagination keeps focus while a pointer redraw leaves editor focus alone', () => {
+  const {container, doc} = fixture(), editor = doc.createElement('textarea');
+  renderGraph(container, [token(0), token(1)], Array.from({length: 49}, (_, index) => edge(0, 1, {alternative:String(index)})));
+  openDetails(container);
+  const control = label => find(container, node => node.tag === 'button' && node.textContent === label)[0];
+  editor.focus();
+  click(container, 'Следващи връзки →');
+  assert.equal(doc.activeElement, editor, 'An unfocused pagination control must not move focus.');
+  control('Следващи връзки →').focus();
+  click(container, 'Следващи връзки →');
+  assert.equal(doc.activeElement, control('← Предишни връзки'));
+  assert.equal(doc.activeElement.disabled, false);
+  click(container, '← Предишни връзки');
+  click(container, '← Предишни връзки');
+  assert.equal(doc.activeElement, control('Следващи връзки →'));
+});
+
 test('arrows retain supplied direction and status, with no invented links for role-only tokens', () => {
   const {container} = fixture();
   renderGraph(container, [token(2, 'Момчето', {roles: [{role: 'Subject'}]}), token(5, 'чете')],
@@ -96,6 +152,17 @@ test('arrows retain supplied direction and status, with no invented links for ro
   renderGraph(container, [token(2, 'Момчето', {roles: [{role: 'Subject'}]}), token(5, 'чете')], []);
   assert.equal(arcs(container).length, 0);
   assert.ok(text(container).includes('Няма локални връзки'));
+});
+
+test('typed nominal possession keeps noun-to-clitic direction and its Bulgarian relationship label', () => {
+  const {container} = fixture();
+  renderGraph(container,[token(2,'ми'),token(3,'ученици')],
+    [edge(3,2,{label:'nominal_possessive',source:'syntax',ruleId:'NominalPossessive'})]);
+  const [arc] = arcs(container);
+  assert.equal(arc.attributes['data-edge-from'],'3');
+  assert.equal(arc.attributes['data-edge-to'],'2');
+  assert.ok(text(arc).includes('Притежателна връзка'));
+  assert.ok(!text(arc).includes('Несъгласуване'));
 });
 
 test('unchanged array identities reuse the chart and refresh its selection callback', () => {

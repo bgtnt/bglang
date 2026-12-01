@@ -9,6 +9,7 @@ namespace BgLang.Public.Tests;
 public sealed class CopularWordOrderPackageTests
 {
     private const string CopularAdjectiveRule = "grammar.agreement.copular_adjective.v1";
+    private const string PredicativeNominalRule = "grammar.agreement.predicative_nominal.v1";
     private const string CopularFiniteRule = "grammar.agreement.copular_finite.v1";
     private const string AnalyticFiniteRule = "grammar.agreement.analytic_finite.v1";
     private const string AuxiliaryParticipleRule = "grammar.agreement.auxiliary_active_participle.v1";
@@ -26,6 +27,435 @@ public sealed class CopularWordOrderPackageTests
     public static void Close() => session.Dispose();
 
     [TestMethod, TestCategory("FullPackage")]
+    [DataRow("Биха били готови новите ми ученици.", "Биха били готов новите ми ученици.", "новите ми ученици", "ми", 10, 5, ClauseFusionAgreementRule)]
+    [DataRow("Биха били готови новите ни ученици.", "Биха били готов новите ни ученици.", "новите ни ученици", "ни", 10, 5, ClauseFusionAgreementRule)]
+    [DataRow("Утре биха били готови новите ми ученици.", "Утре биха били готов новите ми ученици.", "новите ми ученици", "ми", 15, 5, ClauseFusionAgreementRule)]
+    [DataRow("Новите ми ученици биха били готови.", "Новите ми ученици биха били готов.", "Новите ми ученици", "ми", 28, 5, ClauseFusionAgreementRule)]
+    [DataRow("Готови биха били новите ми ученици.", "Готов биха били новите ми ученици.", "новите ми ученици", "ми", 0, 5, ClauseFusionAgreementRule)]
+    [DataRow("Готови са новите и старите ученици.", "Готов са новите и старите ученици.", "новите и старите ученици", "и", 0, 5, ClauseFusionAgreementRule)]
+    [DataRow("Новите и старите ученици са готови.", "Новите и старите ученици са готов.", "Новите и старите ученици", "и", 28, 5, CopularAdjectiveRule)]
+    [DataRow("Готови са новите и старите ми ученици.", "Готов са новите и старите ми ученици.", "новите и старите ми ученици", "ми", 0, 5, ClauseFusionAgreementRule)]
+    [DataRow("Новите и старите ми ученици са готови.", "Новите и старите ми ученици са готов.", "Новите и старите ми ученици", "ми", 31, 5, CopularAdjectiveRule)]
+    [DataRow("Биха били готови важните ни писма.", "Биха били готов важните ни писма.", "важните ни писма", "ни", 10, 5, ClauseFusionAgreementRule)]
+    public void Bridged_plural_nominal_subjects_keep_copular_agreement_and_original_marker_roles(
+        string goodText, string badText, string subject, string marker, int targetStart, int targetLength, string expectedRule)
+    {
+        foreach (TextContextOptions options in EvaluationOptionProfiles())
+        {
+            TextAnalysis good = session.AnalyzeText(goodText, false, options, default);
+            AssertNoActionableWarnings(good, goodText);
+            AssertBridgedSubject(good, subject, marker, options);
+            TextAnalysis bad = session.AnalyzeText(badText, false, options, default);
+            AssertSinglePredicativeWarning(bad, badText, targetStart, targetLength, expectedRule);
+            AssertBridgedSubject(bad, subject, marker, options);
+            if (options.IncludeGrammarEvidence)
+            {
+                Assert.AreEqual(TextGrammarAssessment.Compatible, good.Grammar!.Matches.Single(m => m.RuleId == CopularAdjectiveRule).Assessment);
+                Assert.AreEqual(TextGrammarAssessment.Mismatch, bad.Grammar!.Matches.Single(m => m.RuleId == CopularAdjectiveRule).Assessment);
+            }
+        }
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
+    [DataRow("Готови са новите и старите ученици.", "")]
+    [DataRow("Готов са новите и старите ученици.", "productive_predicative_agreement_mismatch@0:5")]
+    [DataRow("Готови е новите и старите ученици.", "productive_morphology_agreement_mismatch@7:1")]
+    [DataRow("Готов е новите и старите ученици.", "productive_predicative_agreement_mismatch@0:5|productive_morphology_agreement_mismatch@6:1")]
+    public void Coordinated_plural_subject_mutations_separate_finite_and_adjective_conflicts(string text, string expected)
+    {
+        foreach (TextContextOptions options in EvaluationOptionProfiles())
+        {
+            TextAnalysis analysis = session.AnalyzeText(text, false, options, default);
+            CollectionAssert.AreEqual(expected.Length == 0 ? [] : expected.Split('|'), analysis.Diagnostics
+                .Where(d => IsActionablePackageWarning(d.Code)).Select(d => $"{d.Code}@{d.Start}:{d.Length}").ToArray(), text);
+            AssertBridgedSubject(analysis, "новите и старите ученици", "и", options);
+        }
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
+    [DataRow("Биха ми били готови новите ученици.")]
+    [DataRow("Биха ги били новите ученици.")]
+    [DataRow("Готови са ми новите ученици.")]
+    [DataRow("Биха били готов новите ми ми ученици.")]
+    [DataRow("Готови са новите и ученици.")]
+    [DataRow("Готови са новите и старите.")]
+    [DataRow("Готови са новите ученици и старите учители.")]
+    [DataRow("Готов е новият учител и старата ученичка.")]
+    [DataRow("Биха били готов новите ми ученици и старите ти учители.")]
+    [DataRow("Биха били готов новите ми ученици от Варна.")]
+    [DataRow("Готова е новата Мария.")]
+    [DataRow("Готови са синята и бялата кола.")]
+    [DataRow("Синята и бялата кола са готови.")]
+    [DataRow("Готови са новият и старият ученик.")]
+    public void Bridged_subject_boundaries_preserve_ambiguity_and_unowned_controls(string text)
+    {
+        foreach (TextContextOptions options in EvaluationOptionProfiles())
+        {
+            TextAnalysis analysis = session.AnalyzeText(text, false, options, default);
+            AssertInventoryAndSourceUnchanged(analysis, text);
+            Assert.IsFalse(analysis.Diagnostics.Any(d => d.Code == PredicativeMismatchCode && d.RuleId == ClauseFusionAgreementRule), text);
+            if (options.IncludeGrammarEvidence)
+            {
+                Assert.IsFalse(analysis.Grammar!.Matches.Any(m => m.RuleId == CopularAdjectiveRule &&
+                    m.Assessment == TextGrammarAssessment.Mismatch), text);
+                if (text == "Синята и бялата кола са готови.")
+                    Assert.IsFalse(analysis.Grammar.Matches.Any(m => m.RuleId == CopularAdjectiveRule),
+                        "This canonical §24.2 surface remains outside the owned copular frame.");
+            }
+        }
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
+    public void Shared_singular_head_keeps_reachable_coordinated_reference_number_unresolved()
+    {
+        foreach (string text in new[] { "Новата и старата книга са интересни.", "Новата и старата книга е интересна." })
+        {
+            TextAnalysis analysis = session.AnalyzeText(text, false, new() { IncludeGrammarEvidence = true }, default);
+            AssertInventoryAndSourceUnchanged(analysis, text);
+            AssertNoActionableWarnings(analysis, text);
+            TextGrammarMatch match = analysis.Grammar!.Matches.Single(m => m.RuleId == CopularAdjectiveRule);
+            Assert.AreEqual(TextGrammarAssessment.Ambiguous, match.Assessment, text);
+            Assert.AreEqual("coordinated_subject_number_unresolved", match.Reason, text);
+            Assert.IsEmpty(match.Repairs, text);
+        }
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
+    [DataRow("Важен са личните ни документи.", "Важни са личните ни документи.", "личните ни документи", "ни", "Важен", "важен", "важа")]
+    [DataRow("Важен са националните и местните референдуми.", "Важни са националните и местните референдуми.", "националните и местните референдуми", "и", "Важен", "важен", "важа")]
+    [DataRow("Подготвен са новите ми ученици.", "Подготвени са новите ми ученици.", "новите ми ученици", "ми", "Подготвен", "подготвен", "подготвя")]
+    [DataRow("Новите ми ученици са подготвен.", "Новите ми ученици са подготвени.", "Новите ми ученици", "ми", "подготвен", "подготвен", "подготвя")]
+    public void Mixed_adjective_and_passive_readings_share_only_proved_nominal_disagreement(
+        string badText, string goodText, string subject, string marker, string target, string adjectiveLemma, string passiveLemma)
+    {
+        foreach (TextContextOptions options in EvaluationOptionProfiles())
+        {
+            TextAnalysis bad = session.AnalyzeText(badText, false, options, default);
+            int start = badText.IndexOf(target, StringComparison.Ordinal);
+            int token = SingleWordTokenAt(bad, start, target.Length);
+            var occurrence = bad.ReadingInventory!.Occurrences.Single(o => o.TokenIndex == token);
+            var rows = bad.ReadingInventory.Sets[occurrence.ReadingSetIndex].ResolvedReadings;
+            Assert.HasCount(2, rows, badText);
+            TextReadingSnapshot adjective = rows.Single(r => r.Features.PartOfSpeech == MorphologicalPartOfSpeech.Adjective);
+            TextReadingSnapshot passive = rows.Single(r => r.Features.ParticipleKind == MorphologicalParticipleKind.PastPassive);
+            Assert.AreEqual(adjectiveLemma, adjective.Raw.Lemma, badText);
+            Assert.AreEqual(passiveLemma, passive.Raw.Lemma, badText);
+            AssertSinglePredicativeWarning(bad, badText, start, target.Length, PredicativeNominalRule);
+            AssertBridgedSubject(bad, subject, marker, options);
+            var references = new[] { new TextReadingReference(token, 0), new TextReadingReference(token, 1) };
+            TextDiagnostic warning = bad.Diagnostics.Single(d => d.Code == PredicativeMismatchCode);
+            CollectionAssert.AreEqual(references, warning.Readings!.Where(r => r.TokenIndex == token).ToArray(), badText);
+            TextSyntaxSupport complement = bad.Syntax!.Sentences.Single().Candidates.Single(c => c.Role == TextSyntaxRole.Complement &&
+                c.Start == start && c.Length == target.Length).Targets.Single();
+            CollectionAssert.AreEqual(references, complement.Readings.ToArray(), badText);
+            TextAnalysis good = session.AnalyzeText(goodText, false, options, default);
+            AssertNoActionableWarnings(good, goodText);
+            AssertBridgedSubject(good, subject, marker, options);
+            if (options.IncludeGrammarEvidence)
+            {
+                TextGrammarMatch match = bad.Grammar!.Matches.Single(m => m.RuleId == PredicativeNominalRule);
+                Assert.AreEqual(TextGrammarAssessment.Mismatch, match.Assessment, badText);
+                CollectionAssert.AreEqual(references, match.Conflicts.Single().Actual.ToArray(), badText);
+                if (adjectiveLemma == "важен")
+                    Assert.IsEmpty(match.Repairs, "важни is adjective-only and важени is passive-only in this package.");
+                else
+                    Assert.IsTrue(match.Repairs.Any(r => r.Edits.Count == 1 && r.Edits[0].TokenIndex == token &&
+                        r.Edits[0].Replacement == good.Tokens[token].Text), badText);
+                Assert.IsFalse(bad.Grammar.Matches.Any(m => m.RuleId is CopularAdjectiveRule or "grammar.agreement.passive_participle.v1"), badText);
+            }
+        }
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
+    [DataRow("Те са подготвен.", "подготвени")]
+    [DataRow("Те са отличен.", "отличени|отлични")]
+    public void Established_plain_mixed_reading_repairs_remain_in_the_original_passive_lane(string text, string expected)
+    {
+        TextAnalysis analysis = session.AnalyzeText(text, false, new() { IncludeGrammarEvidence = true }, default);
+        AssertInventoryAndSourceUnchanged(analysis, text);
+        TextGrammarMatch match = analysis.Grammar!.Matches.Single(m => m.RuleId == "grammar.agreement.passive_participle.v1");
+        Assert.AreEqual(TextGrammarAssessment.Mismatch, match.Assessment, text);
+        CollectionAssert.AreEquivalent(expected.Split('|'), match.Repairs.Select(r => r.Edits.Single().Replacement).ToArray(), text);
+        Assert.IsFalse(analysis.Grammar.Matches.Any(m => m.RuleId == PredicativeNominalRule), text);
+        TextDiagnostic warning = analysis.Diagnostics.Single(d => d.Code == PredicativeMismatchCode);
+        Assert.AreEqual("grammar.agreement.passive_participle.v1", warning.RuleId, text);
+        Assert.AreEqual((6, text.Length - 7), (warning.Start, warning.Length), text);
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
+    public void Mixed_extended_predicative_does_not_offer_a_repair_that_discards_an_original_lexical_reading()
+    {
+        const string text = "Отличен са новите ми ученици.";
+        foreach (TextContextOptions options in EvaluationOptionProfiles())
+        {
+            TextAnalysis analysis = session.AnalyzeText(text, false, options, default);
+            AssertSinglePredicativeWarning(analysis, text, 0, 7, PredicativeNominalRule);
+            AssertBridgedSubject(analysis, "новите ми ученици", "ми", options);
+            TextDiagnostic warning = analysis.Diagnostics.Single(d => d.Code == PredicativeMismatchCode);
+            CollectionAssert.AreEqual(new[] { new TextReadingReference(0, 0), new(0, 1), new(0, 2) },
+                warning.Readings!.Where(r => r.TokenIndex == 0).ToArray());
+            if (options.IncludeGrammarEvidence)
+            {
+                TextGrammarMatch match = analysis.Grammar!.Matches.Single(m => m.RuleId == PredicativeNominalRule);
+                Assert.AreEqual(TextGrammarAssessment.Mismatch, match.Assessment);
+                Assert.IsEmpty(match.Repairs, "отличени and отлични each lose at least one original paradigm interpretation.");
+            }
+        }
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
+    [DataRow("Те биха били подготвен.", "подготвен")]
+    [DataRow("Биха били важен личните ни документи.", "важен")]
+    public void Lexical_bili_does_not_inherit_the_pure_copula_mixed_reading_verdict(string text, string target)
+    {
+        foreach (TextContextOptions options in EvaluationOptionProfiles())
+        {
+            TextAnalysis analysis = session.AnalyzeText(text, false, options, default);
+            AssertInventoryAndSourceUnchanged(analysis, text);
+            int start = text.IndexOf(target, StringComparison.Ordinal);
+            Assert.IsFalse(analysis.Diagnostics.Any(d => d.Code == PredicativeMismatchCode && d.Start == start), text);
+            if (options.IncludeGrammarEvidence)
+                Assert.IsFalse(analysis.Grammar!.Matches.Any(m => m.RuleId == PredicativeNominalRule), text);
+        }
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
+    public void Comma_and_conjunction_connectors_keep_original_indices_and_exclude_possessive_markers()
+    {
+        const string text = "Нова, хубава и интересна книга.";
+        TextAnalysis analysis = session.AnalyzeText(text, false, new() { IncludeNominalConstructions = true }, default);
+        AssertInventoryAndSourceUnchanged(analysis, text);
+        TextNominalPhrase phrase = analysis.NominalConstructions!.Phrases.Single(p => p.HeadTokenIndex == 5);
+        CollectionAssert.AreEqual(new[] { 0, 2, 4 }, phrase.ModifierTokenIndices.ToArray());
+        CollectionAssert.AreEqual(new[] { 1, 3 }, phrase.ConnectorTokenIndices.ToArray());
+        CollectionAssert.AreEqual(new[] { ",", "и" }, phrase.ConnectorTokenIndices.Select(i => analysis.Tokens[i].Text).ToArray());
+        Assert.IsNotNull(phrase.ConjunctionReadings);
+        Assert.IsTrue(phrase.ConjunctionReadings.All(r => r.TokenIndex == 3 &&
+            ResolveInventoryReading(analysis, r).Features.PartOfSpeech == MorphologicalPartOfSpeech.Conjunction));
+    }
+
+    private static void AssertBridgedSubject(TextAnalysis analysis, string subjectText, string markerText, TextContextOptions options)
+    {
+        string text = analysis.Text;
+        AssertInventoryAndSourceUnchanged(analysis, text);
+        int start = text.IndexOf(subjectText, StringComparison.Ordinal), end = start + subjectText.Length;
+        int[] tokens = WordTokenIndicesInSpan(analysis, start, subjectText.Length);
+        int head = tokens[^1];
+        int marker = tokens.Single(t => analysis.Tokens[t].Text == markerText);
+        int[] connectors = tokens.Where(t => analysis.Tokens[t].Text == "и").ToArray();
+        int[] members = tokens.Where(t => t != marker && !connectors.Contains(t)).ToArray();
+        TextSyntaxSentence syntax = analysis.Syntax!.Sentences.Single();
+        TextSyntaxCandidate role = syntax.Candidates.Single(c => c.Role == TextSyntaxRole.Subject && c.Start == start && c.Length == subjectText.Length);
+        CollectionAssert.AreEqual(members, role.Targets.Select(t => t.TokenIndex).ToArray(), text);
+        foreach (TextSyntaxSupport target in role.Targets)
+            AssertValidSupportReferences(analysis, target.TokenIndex, target.Readings, target.GraphReadings, text);
+        TextReadingReference[] markerRefs = role.Context.Where(c => c.TokenIndex == marker).SelectMany(c => c.Readings).ToArray();
+        AssertValidSupportReferences(analysis, marker, markerRefs, null, text);
+        foreach (TextReadingReference reference in markerRefs)
+            Assert.IsTrue(markerText == "и"
+                ? ResolveInventoryReading(analysis, reference).Features.PartOfSpeech == MorphologicalPartOfSpeech.Conjunction
+                : ResolveInventoryReading(analysis, reference).Features is { PartOfSpeech: MorphologicalPartOfSpeech.Pronoun, IsShortForm: true }, text);
+        if (markerText != "и")
+        {
+            TextSyntaxCandidate possessive = syntax.Candidates.Single(c => c.Role == TextSyntaxRole.Possessive && c.Start == analysis.Tokens[marker].Start);
+            Assert.IsTrue(possessive.Context.Any(s => s.TokenIndex == head), text);
+            Assert.IsFalse(syntax.Candidates.Any(c => c.Role == TextSyntaxRole.Object && c.Targets.Any(t => t.TokenIndex == marker)), text);
+        }
+        if (!options.IncludeNominalConstructions) return;
+        TextNominalPhrase phrase = analysis.NominalConstructions!.Phrases.Single(p => p.HeadTokenIndex == head);
+        Assert.AreEqual((start, end - start), (phrase.Start, phrase.Length), text);
+        CollectionAssert.AreEqual(members.Where(t => t != head).ToArray(), phrase.ModifierTokenIndices.ToArray(), text);
+        CollectionAssert.AreEqual(connectors, phrase.ConnectorTokenIndices.ToArray(), text);
+        Assert.AreEqual(NominalAgreementAssessment.Compatible, phrase.Assessment, text);
+        foreach (NominalHeadSupport support in phrase.HeadSupports)
+            Assert.IsFalse(support.Members.Any(m => m.TokenIndex == marker), text);
+    }
+
+    // RBE сляп §7 explicitly attests a personal substantive; глух §7 and ням §5
+    // independently exercise the same lexical-object boundary, beyond the original tiny list.
+    [TestMethod, TestCategory("FullPackage")]
+    [DataRow("Те никога не биха били сляп.", 0, 2, 13, 18, 23, 4)]
+    [DataRow("Биха били сляп те.", 15, 2, 0, 5, 10, 4)]
+    [DataRow("Сляп биха били те.", 15, 2, 5, 10, 0, 4)]
+    [DataRow("Те биха били сляпа.", 0, 2, 3, 8, 13, 5)]
+    [DataRow("Биха били сляп новите деца.", 15, 11, 0, 5, 10, 4)]
+    [DataRow("Те биха били глух.", 0, 2, 3, 8, 13, 4)]
+    [DataRow("Те биха били ням.", 0, 2, 3, 8, 13, 3)]
+    public void Lexical_personal_objects_keep_copular_roles_ambiguous_and_original_evidence(
+        string text, int subjectStart, int subjectLength, int finiteStart, int tailStart, int adjectiveStart, int adjectiveLength)
+    {
+        foreach (TextContextOptions options in EvaluationOptionProfiles())
+        {
+            TextAnalysis analysis = session.AnalyzeText(text, false, options, default);
+            AssertNoActionableWarnings(analysis, text);
+            AssertInventoryAndSourceUnchanged(analysis, text);
+            int adjective = SingleWordTokenAt(analysis, adjectiveStart, adjectiveLength);
+            int finite = SingleWordTokenAt(analysis, finiteStart, 4);
+            int tail = SingleWordTokenAt(analysis, tailStart, 4);
+            int[] subject = WordTokenIndicesInSpan(analysis, subjectStart, subjectLength);
+            Assert.IsNotEmpty(subject, text);
+            foreach (int token in new[] { finite, tail })
+            {
+                TextReadingOccurrence occurrence = analysis.ReadingInventory!.Occurrences.Single(o => o.TokenIndex == token);
+                var rows = analysis.ReadingInventory.Sets[occurrence.ReadingSetIndex].ResolvedReadings;
+                Assert.IsTrue(rows.Any(r => r.Raw.Lemma == "бия"), text);
+                Assert.IsTrue(rows.Any(r => r.Raw.Lemma is "съм" or "бъда"), text);
+            }
+            TextSyntaxSentence syntax = analysis.Syntax!.Sentences.Single();
+            Assert.IsTrue(syntax.Candidates.Any(c => c.Role == TextSyntaxRole.Subject &&
+                c.Start == subjectStart && c.Length == subjectLength), text);
+            Assert.IsTrue(syntax.Candidates.Any(c => c.Role == TextSyntaxRole.Predicate &&
+                c.Targets.Any(t => t.TokenIndex == finite && t.Readings.Any(r => ResolveInventoryReading(analysis, r).Raw.Lemma == "бия"))), text);
+            Assert.IsFalse(syntax.Candidates.Any(c => c.Role is TextSyntaxRole.Object or TextSyntaxRole.Complement &&
+                c.Targets.Any(t => t.TokenIndex == adjective)), "A viable lexical interpretation must not be projected as an established role.");
+            if (!options.IncludeGrammarEvidence) continue;
+            TextGrammarMatch match = analysis.Grammar!.Matches.Single(m => m.RuleId == CopularAdjectiveRule &&
+                m.DependentTokenIndices.SequenceEqual(new[] { adjective }));
+            Assert.AreEqual(TextGrammarAssessment.Ambiguous, match.Assessment, text);
+            Assert.AreEqual("competing_predicative_role", match.Reason, text);
+            CollectionAssert.AreEqual(subject, match.ControllerTokenIndices.ToArray(), text);
+            Assert.IsEmpty(match.Repairs, text);
+            AssertGrammarMatchSpanContainsParticipants(analysis, 0, match, text);
+            foreach (TextReadingReference reference in match.Conflicts.SelectMany(c => c.Actual.Concat(c.ExpectedFrom)))
+                _ = ResolveInventoryReading(analysis, reference);
+        }
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
+    public void Plural_substantive_with_real_finite_homographs_keeps_all_readings_and_unforced_roles()
+    {
+        const string text = "Те биха били слепи.";
+        foreach (TextContextOptions options in EvaluationOptionProfiles())
+        {
+            TextAnalysis analysis = session.AnalyzeText(text, false, options, default);
+            AssertNoActionableWarnings(analysis, text);
+            AssertInventoryAndSourceUnchanged(analysis, text);
+            int target = SingleWordTokenAt(analysis, 13, 5);
+            TextReadingOccurrence occurrence = analysis.ReadingInventory!.Occurrences.Single(o => o.TokenIndex == target);
+            var rows = analysis.ReadingInventory.Sets[occurrence.ReadingSetIndex].ResolvedReadings;
+            Assert.HasCount(5, rows, text);
+            Assert.HasCount(1, rows.Where(r => r.Raw.Lemma == "сляп" && r.Features is
+                { PartOfSpeech: MorphologicalPartOfSpeech.Adjective, Number: MorphologicalNumber.Plural }), text);
+            Assert.HasCount(4, rows.Where(r => r.Raw.Lemma == "слепя" && r.Features.PartOfSpeech == MorphologicalPartOfSpeech.Verb), text);
+            Assert.HasCount(1, rows.Where(r => r.Raw.Lemma == "слепя" && r.Features.VerbForm == MorphologicalVerbForm.Imperative), text);
+            Assert.HasCount(3, rows.Where(r => r.Raw.Lemma == "слепя" && r.Features.VerbForm == MorphologicalVerbForm.Finite), text);
+            if (!options.IncludeGrammarEvidence) continue;
+            TextGrammarMatch match = analysis.Grammar!.Matches.Single(m => m.RuleId == CopularAdjectiveRule &&
+                m.DependentTokenIndices.SequenceEqual(new[] { target }));
+            Assert.AreEqual(TextGrammarAssessment.Ambiguous, match.Assessment, text);
+            Assert.AreEqual("competing_predicative_role", match.Reason, text);
+            Assert.IsEmpty(match.Conflicts, text);
+            Assert.IsEmpty(match.Repairs, text);
+        }
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
+    [DataRow("Биха били сляп новите деца.", 10, 4, 15, 11, 22, 4)]
+    [DataRow("Биха били интересна новите книги.", 10, 9, 20, 12, 27, 5)]
+    public void Independent_postposed_nominal_core_survives_a_competing_lexical_predicate_role(
+        string text, int adjectiveStart, int adjectiveLength, int phraseStart, int phraseLength, int headStart, int headLength)
+    {
+        foreach (TextContextOptions options in EvaluationOptionProfiles())
+        {
+            TextAnalysis analysis = session.AnalyzeText(text, false, options, default);
+            AssertNoActionableWarnings(analysis, text);
+            AssertInventoryAndSourceUnchanged(analysis, text);
+            int adjective = SingleWordTokenAt(analysis, adjectiveStart, adjectiveLength);
+            int head = SingleWordTokenAt(analysis, headStart, headLength);
+            if (options.IncludeGrammarEvidence)
+            {
+                TextGrammarMatch match = analysis.Grammar!.Matches.Single(m => m.RuleId == CopularAdjectiveRule &&
+                    m.DependentTokenIndices.SequenceEqual(new[] { adjective }));
+                Assert.AreEqual(TextGrammarAssessment.Ambiguous, match.Assessment, text);
+                TextGrammarConflict conflict = match.Conflicts.Single();
+                Assert.AreEqual(adjective, conflict.TokenIndex, text);
+                AssertValidSupportReferences(analysis, adjective, conflict.Actual, null, text);
+                AssertValidSupportReferences(analysis, head, conflict.ExpectedFrom, null, text);
+                Assert.IsEmpty(match.Repairs, text);
+            }
+            if (!options.IncludeNominalConstructions) continue;
+            TextNominalPhrase phrase = analysis.NominalConstructions!.Phrases.Single(p => p.HeadTokenIndex == head);
+            Assert.AreEqual((phraseStart, phraseLength), (phrase.Start, phrase.Length), text);
+            Assert.AreEqual(NominalAgreementAssessment.Compatible, phrase.Assessment, text);
+            CollectionAssert.AreEqual(WordTokenIndicesInSpan(analysis, phraseStart, phraseLength).Where(t => t != head).ToArray(),
+                phrase.ModifierTokenIndices.ToArray(), text);
+            Assert.IsFalse(phrase.ModifierTokenIndices.Contains(adjective), text);
+            Assert.IsNotEmpty(phrase.HeadSupports, text);
+            foreach (NominalHeadSupport support in phrase.HeadSupports)
+            {
+                TextReadingReference headReference = support.Reading ?? throw new AssertFailedException(text);
+                Assert.IsNull(support.GraphReading, text);
+                AssertValidSupportReferences(analysis, head, [headReference], null, text);
+                foreach (NominalMemberSupport member in support.Members)
+                {
+                    Assert.IsFalse(member.TokenIndex == adjective, text);
+                    Assert.IsEmpty(member.GraphReadings, text);
+                    AssertValidSupportReferences(analysis, member.TokenIndex, member.Readings, null, text);
+                }
+            }
+        }
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
+    [DataRow("Новият деца играят.", 0, 6, "closed_exact_agreement.v1", "0:0|1:0", 0, 11, 1)]
+    [DataRow("Биха чели интересна новите книги.", 10, 9, "local_exact_attribute_agreement.v1", "2:0|4:0", 10, 22, 4)]
+    public void Independent_attribute_errors_outside_the_copular_boundary_keep_original_groups_and_exact_supports(
+        string text, int targetStart, int targetLength, string rule, string references, int phraseStart, int phraseLength, int head)
+    {
+        foreach (TextContextOptions options in EvaluationOptionProfiles())
+        {
+            TextAnalysis analysis = session.AnalyzeText(text, false, options, default);
+            AssertInventoryAndSourceUnchanged(analysis, text);
+            TextDiagnostic warning = analysis.Diagnostics.Single(d => IsActionablePackageWarning(d.Code));
+            Assert.AreEqual("productive_attribute_agreement_mismatch", warning.Code, text);
+            Assert.AreEqual(rule, warning.RuleId, text);
+            Assert.AreEqual((targetStart, targetLength), (warning.Start, warning.Length), text);
+            Assert.IsNotNull(warning.Readings, text);
+            CollectionAssert.AreEqual(references.Split('|'), warning.Readings
+                .Select(r => $"{r.TokenIndex}:{r.CompleteReadingIndex}").ToArray(), text);
+            foreach (TextReadingReference reference in warning.Readings)
+                _ = ResolveInventoryReading(analysis, reference);
+            if (!options.IncludeNominalConstructions) continue;
+            TextNominalPhrase phrase = analysis.NominalConstructions!.Phrases.Single(p => p.HeadTokenIndex == head);
+            Assert.AreEqual((phraseStart, phraseLength), (phrase.Start, phrase.Length), text);
+            Assert.AreEqual(NominalAgreementAssessment.Mismatch, phrase.Assessment, text);
+            CollectionAssert.AreEqual(WordTokenIndicesInSpan(analysis, phraseStart, phraseLength).Where(t => t != head).ToArray(),
+                phrase.ModifierTokenIndices.ToArray(), text);
+            Assert.IsNotEmpty(phrase.HeadSupports, text);
+        }
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
+    public void Competing_lexical_objects_keep_distinct_original_utf16_occurrences()
+    {
+        const string text = "😀. Биха били сляп те.\r\nСляп биха били те.";
+        TextAnalysis analysis = session.AnalyzeText(text, false, new() { IncludeGrammarEvidence = true }, default);
+        AssertNoActionableWarnings(analysis, text);
+        AssertInventoryAndSourceUnchanged(analysis, text);
+        TextGrammarMatch[] matches = analysis.Grammar!.Matches.Where(m => m.RuleId == CopularAdjectiveRule).ToArray();
+        Assert.HasCount(2, matches);
+        CollectionAssert.AreEqual(new[] { (14, 4), (24, 4) }, matches.Select(m => analysis.Tokens[m.DependentTokenIndices.Single()])
+            .Select(t => (t.Start, t.Length)).ToArray());
+        foreach (TextGrammarMatch match in matches)
+        {
+            Assert.AreEqual(TextGrammarAssessment.Ambiguous, match.Assessment);
+            Assert.AreEqual("competing_predicative_role", match.Reason);
+            Assert.IsEmpty(match.Repairs);
+            TextGrammarConflict conflict = match.Conflicts.Single();
+            Assert.AreEqual(match.DependentTokenIndices.Single(), conflict.TokenIndex);
+            foreach (TextReadingReference reference in conflict.Actual.Concat(conflict.ExpectedFrom))
+            {
+                _ = ResolveInventoryReading(analysis, reference);
+                TokenAnalysis token = analysis.Tokens[reference.TokenIndex];
+                Assert.AreEqual(token.Text, text.Substring(token.Start, token.Length));
+                Assert.IsTrue(token.Start >= match.Start && token.Start + token.Length <= match.Start + match.Length);
+            }
+        }
+        Assert.IsFalse(matches[0].Conflicts.SelectMany(c => c.Actual.Concat(c.ExpectedFrom)).Select(r => r.TokenIndex)
+            .Intersect(matches[1].Conflicts.SelectMany(c => c.Actual.Concat(c.ExpectedFrom)).Select(r => r.TokenIndex)).Any());
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
     [DataRow("Ние бихме били готови.", "Ние бихме били готов.", "Ние", "бихме", "били", "готови", "готов")]
     [DataRow("Бихме били готови ние.", "Бихме били готов ние.", "ние", "Бихме", "били", "готови", "готов")]
     [DataRow("Готови бихме били ние.", "Готов бихме били ние.", "ние", "бихме", "били", "Готови", "Готов")]
@@ -33,12 +463,9 @@ public sealed class CopularWordOrderPackageTests
     [DataRow("Ние утре бихме били готови.", "Ние утре бихме били готов.", "Ние", "бихме", "били", "готови", "готов")]
     [DataRow("Биха били готови те.", "Биха били готов те.", "те", "Биха", "били", "готови", "готов")]
     [DataRow("Новите деца биха били готови.", "Новите деца биха били готов.", "Новите деца", "биха", "били", "готови", "готов")]
-    [DataRow("Новите деца биха били готови.", "Новите деца биха били готово.", "Новите деца", "биха", "били", "готови", "готово")]
     [DataRow("Биха били готови новите деца.", "Биха били готов новите деца.", "новите деца", "Биха", "били", "готови", "готов")]
     [DataRow("Утре биха били готови новите деца.", "Утре биха били готов новите деца.", "новите деца", "биха", "били", "готови", "готов")]
     [DataRow("Готови биха били новите деца.", "Готов биха били новите деца.", "новите деца", "биха", "били", "Готови", "Готов")]
-    [DataRow("Новите книги биха били интересни.", "Новите книги биха били интересна.", "Новите книги", "биха", "били", "интересни", "интересна")]
-    [DataRow("Биха били интересни новите книги.", "Биха били интересна новите книги.", "новите книги", "Биха", "били", "интересни", "интересна")]
     [DataRow("Новият ученик би бил готов.", "Новият ученик би бил готова.", "Новият ученик", "би", "бил", "готов", "готова")]
     [DataRow("Би бил готов новият ученик.", "Би бил готова новият ученик.", "новият ученик", "Би", "бил", "готов", "готова")]
     [DataRow("Готов би бил новият ученик.", "Готова би бил новият ученик.", "новият ученик", "би", "бил", "Готов", "Готова")]
@@ -80,6 +507,72 @@ public sealed class CopularWordOrderPackageTests
                 TextGrammarAssessment.Mismatch,
                 FindOccurrenceStart(badText, tailText, 0),
                 tailText.Length);
+        }
+    }
+
+    // These are precise successors of three old word-order pairs and the old conditional
+    // невинна hard-warning row. Their original morphological disagreement is still checked;
+    // no closed lexical evidence excludes an object of бия (готово even has RBE §6 noun use).
+    [TestMethod, TestCategory("FullPackage")]
+    [DataRow("Новите деца биха били готови.", "Новите деца биха били готово.", "готови", "готово", true,
+        "Новите деца са готови.", "Новите деца са готово.")]
+    [DataRow("Новите книги биха били интересни.", "Новите книги биха били интересна.", "интересни", "интересна", false,
+        "Новите книги са интересни.", "Новите книги са интересна.")]
+    [DataRow("Биха били интересни новите книги.", "Биха били интересна новите книги.", "интересни", "интересна", false,
+        "Интересни са новите книги.", "Интересна са новите книги.")]
+    [DataRow("Той не би бил невинен.", "Той не би бил невинна.", "невинен", "невинна", false,
+        "Той не е невинен.", "Той не е невинна.")]
+    public void Unresolved_lexical_objects_retain_conditional_disagreement_and_plain_copula_precision(
+        string goodText, string badText, string goodAdjective, string badAdjective, bool goodReviewed,
+        string plainGood, string plainBad)
+    {
+        foreach (TextContextOptions options in EvaluationOptionProfiles())
+        {
+            foreach ((string text, string adjective, bool disagrees, bool reviewed) in new[]
+            {
+                (goodText, goodAdjective, false, goodReviewed),
+                (badText, badAdjective, true, false)
+            })
+            {
+                TextAnalysis analysis = session.AnalyzeText(text, false, options, default);
+                AssertNoActionableWarnings(analysis, text);
+                AssertInventoryAndSourceUnchanged(analysis, text);
+                int start = text.IndexOf(adjective, StringComparison.OrdinalIgnoreCase);
+                int target = SingleWordTokenAt(analysis, start, adjective.Length);
+                if (!reviewed)
+                    Assert.IsFalse(analysis.Syntax!.Sentences.Single().Candidates.Any(c =>
+                        c.Role is TextSyntaxRole.Object or TextSyntaxRole.Complement &&
+                        c.Targets.Any(t => t.TokenIndex == target)), text);
+                if (!options.IncludeGrammarEvidence) continue;
+                TextGrammarMatch match = analysis.Grammar!.Matches.Single(m => m.RuleId == CopularAdjectiveRule &&
+                    m.DependentTokenIndices.SequenceEqual(new[] { target }));
+                Assert.AreEqual(reviewed ? TextGrammarAssessment.Compatible : TextGrammarAssessment.Ambiguous,
+                    match.Assessment, text);
+                string? expectedReason = reviewed ? null : adjective == "невинен"
+                    ? "competing_predicative_role" : "unresolved_lexical_object_role";
+                Assert.AreEqual(expectedReason, match.Reason, text);
+                Assert.IsEmpty(match.Repairs, text);
+                Assert.HasCount(disagrees ? 1 : 0, match.Conflicts, text);
+                if (disagrees)
+                {
+                    TextGrammarConflict conflict = match.Conflicts.Single();
+                    Assert.AreEqual(target, conflict.TokenIndex, text);
+                    AssertValidSupportReferences(analysis, target, conflict.Actual, null, text);
+                    Assert.IsTrue(conflict.Actual.All(r => ResolveInventoryReading(analysis, r).Features.PartOfSpeech ==
+                        MorphologicalPartOfSpeech.Adjective), text);
+                    foreach (TextReadingReference reference in conflict.ExpectedFrom)
+                        _ = ResolveInventoryReading(analysis, reference);
+                    Assert.IsNotEmpty(conflict.ExpectedFrom, text);
+                }
+            }
+            TextAnalysis goodPlain = session.AnalyzeText(plainGood, false, options, default);
+            AssertNoActionableWarnings(goodPlain, plainGood);
+            TextAnalysis badPlain = session.AnalyzeText(plainBad, false, options, default);
+            TextDiagnostic warning = badPlain.Diagnostics.Single(d => d.Code == PredicativeMismatchCode);
+            Assert.AreEqual(plainBad.IndexOf(badAdjective, StringComparison.OrdinalIgnoreCase), warning.Start, plainBad);
+            Assert.AreEqual(badAdjective.Length, warning.Length, plainBad);
+            AssertInventoryAndSourceUnchanged(goodPlain, plainGood);
+            AssertInventoryAndSourceUnchanged(badPlain, plainBad);
         }
     }
 
@@ -133,6 +626,42 @@ public sealed class CopularWordOrderPackageTests
                 TextGrammarAssessment.Mismatch,
                 conditionalTailStart: null,
                 conditionalTailLength: null);
+        }
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
+    [DataRow("Къща-музей отвори, а новата книга е интересен.", PredicativeMismatchCode, "интересен")]
+    [DataRow("Къща-музей отвори, а новата книга е интересна.", PredicativeMismatchCode, null)]
+    [DataRow("Вагон-ресторантът работи, а новата книга е интересен.", PredicativeMismatchCode, "интересен")]
+    [DataRow("Вагон-ресторантът работи, а новата книга е интересна.", PredicativeMismatchCode, null)]
+    [DataRow("Каравелови дойдоха, а новата книга е интересен.", PredicativeMismatchCode, "интересен")]
+    [DataRow("Каравелови дойдоха, а новата книга е интересна.", PredicativeMismatchCode, null)]
+    [DataRow("Къща-музей отвори, а новият книга пътува.", "productive_attribute_agreement_mismatch", "новият")]
+    [DataRow("Къща-музей отвори, а новата книга пътува.", "productive_attribute_agreement_mismatch", null)]
+    [DataRow("😀. Къща-музей отвори, а новата книга е интересен.", PredicativeMismatchCode, "интересен")]
+    public void Lookup_bound_primary_clauses_revalidate_predicative_and_attribute_evidence_from_original_tokens(
+        string text, string code, string? expectedTarget)
+    {
+        foreach (TextContextOptions options in EvaluationOptionProfiles())
+        {
+            TextAnalysis analysis = session.AnalyzeText(text, false, options, default);
+            Assert.AreEqual(text, analysis.Text);
+            Assert.IsTrue(analysis.Validation!.Available);
+            TextDiagnostic[] warnings = analysis.Diagnostics.Where(d => d.Code == code).ToArray();
+            Assert.HasCount(expectedTarget is null ? 0 : 1, warnings, text);
+            if (expectedTarget is null) continue;
+            TextDiagnostic warning = warnings.Single();
+            Assert.AreEqual((text.LastIndexOf(expectedTarget, StringComparison.Ordinal), expectedTarget.Length),
+                (warning.Start, warning.Length), text);
+            Assert.AreEqual(expectedTarget, text.Substring(warning.Start, warning.Length));
+            int target = analysis.Tokens.Select((token, index) => (token, index)).Single(item =>
+                item.token.Start == warning.Start && item.token.Length == warning.Length).index;
+            Assert.IsNull(warning.ProjectedText);
+            Assert.IsNull(warning.GraphReadings);
+            Assert.IsNotNull(warning.Readings);
+            Assert.IsTrue(warning.Readings.Any(reference => reference.TokenIndex == target));
+            Assert.IsTrue(warning.Readings.Any(reference => analysis.Tokens[reference.TokenIndex].Text == "книга"));
+            foreach (TextReadingReference reference in warning.Readings) _ = ResolveInventoryReading(analysis, reference);
         }
     }
 

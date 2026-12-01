@@ -12,8 +12,8 @@ internal static class TextNominalConstructionAnalyzer
     {
         ct.ThrowIfCancellationRequested();
         if (morphology.UnavailableReason is { } reason) return new("nominal_constructions.v1", false, reason, [], []);
-        var postPredicativeFirstTokens = predicativeFrames is not null
-            ? PredicativeGrammarEvidence.PostPredicativeSubjectFirstTokens(predicativeFrames)
+        var postPredicativeSubjects = predicativeFrames is not null
+            ? PredicativeGrammarEvidence.PostPredicativeSubjects(predicativeFrames)
             : null;
         List<TextNominalPhrase> phrases = [];
         List<NominalRepairReview> reviews = [];
@@ -30,21 +30,8 @@ internal static class TextNominalConstructionAnalyzer
             for (int head = words.Count - 1; head >= 0; head--)
             {
                 ct.ThrowIfCancellationRequested();
-                int minWord = 0;
-                if (postPredicativeFirstTokens is not null &&
-                    postPredicativeFirstTokens.TryGetValue(words[head].OriginalIndex, out int minTok))
-                {
-                    for (int w = 0; w <= head; w++)
-                    {
-                        if (words[w].OriginalIndex == minTok)
-                        {
-                            minWord = w;
-                            break;
-                        }
-                    }
-                }
-                if (NominalStructuralProjection.BindHead(analysis.Text, sentence, analysis.Tokens, words, head, ct,
-                        minWordIndex: minWord) is { } binding)
+                NominalStructuralProjection.Binding? owned = postPredicativeSubjects?.GetValueOrDefault(words[head].OriginalIndex);
+                if ((owned ?? NominalStructuralProjection.BindHead(analysis.Text, sentence, analysis.Tokens, words, head, ct)) is { } binding)
                 {
                     sentencePhrases.Add(Project(binding, null));
                     bindings.Add(binding);
@@ -188,7 +175,8 @@ internal static class TextNominalConstructionAnalyzer
                     ? NominalAgreementAssessment.Compatible : NominalAgreementAssessment.Mismatch;
             return new("NP", binding.Start, binding.Length, binding.Head.Word.OriginalIndex,
                 Array.AsReadOnly(binding.Participants.SkipLast(1).Select(p => p.Word.OriginalIndex).ToArray()),
-                Array.AsReadOnly(binding.Bridges.Where(b => b.TokenIndex.HasValue).Select(b => b.TokenIndex!.Value).ToArray()),
+                Array.AsReadOnly(binding.Bridges.Where(b => b.TokenIndex.HasValue && b.PossessiveClitic is null)
+                    .Select(b => b.TokenIndex!.Value).ToArray()),
                 assessment, Array.AsReadOnly(heads.ToArray()))
             {
                 ConjunctionReadings = binding.Bridges.Any(b => b.Conjunction is not null)

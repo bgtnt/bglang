@@ -161,7 +161,7 @@ internal static class GrammarRepairForms
         Guard.TryGetOrdinalAxes(row, out _) ||
         Guard.TryGetDeterminerAxes(word, row, out _);
 
-    private static bool SameOutsideConstraint(Word sourceWord, ContextLanes.ReadingView sourceRow,
+    internal static bool SameOutsideConstraint(Word sourceWord, ContextLanes.ReadingView sourceRow,
         Word replacementWord, ContextLanes.ReadingView replacementRow, TextGrammarConstraint constraint)
     {
         MorphologicalFeatures source = sourceRow.Features;

@@ -133,6 +133,22 @@ test('grammar review renders separate source-bound repair alternatives after a s
   assert.ok(textNodes.every(value=>!value.includes('Невалидно')));
 });
 
+test('mixed adjective and passive evidence uses a neutral Bulgarian role without a repair',()=>{
+  const {data,rule,match,renderedText}=grammarFixture();
+  rule.id='grammar.agreement.predicative_nominal.v1';
+  match.ruleId=rule.id;
+  match.repairs=[];
+  data.readingInventory.sets[0].canonicalReadings=[
+    {features:{partOfSpeech:'Adjective',number:'Plural'}},
+    {features:{partOfSpeech:'Verb',verbForm:'Participle',participleKind:'PastPassive',number:'Plural'}}
+  ];
+  match.conflicts[0].actual.push({tokenIndex:1,completeReadingIndex:1});
+  const text=renderedText().join('\n');
+  assert.match(text,/прилагателното или страдателното причастие/);
+  assert.match(text,/R4/);
+  assert.doesNotMatch(text,/Малката книга/);
+});
+
 test('grammar review declines conflicts with foreign or invalid complete-reading references',()=>{
   const mutate=[
     ({match})=>{match.conflicts[0].actual[0].tokenIndex=2;},
@@ -2594,12 +2610,17 @@ test('bound Ambiguous disjoint_subject_predicate_locus warns cleanly without aut
   assert.equal(diagnosticPresentation(withExisting).messages.filter(m => m.diagnostic.code === 'disjoint_subject_predicate_locus').length, 0);
 
   // Non-disjoint Ambiguous reasons remain non-warning
-  for (const reason of ['competing_nominal_attachment', 'competing_predicative_role', 'competing_predicate_group', 'address_number_gender_unresolved']) {
+  for (const reason of ['competing_nominal_attachment', 'competing_predicative_role', 'competing_predicate_group', 'address_number_gender_unresolved', 'unresolved_lexical_object_role']) {
     const other = structuredClone(data);
     other.grammar.matches[0].reason = reason;
     assert.deepEqual(collectChecks(other), [], reason);
     assert.deepEqual(diagnosticPresentation(other).messages, [], reason);
     assert.equal(diagnosticPresentation(other, tokens[2]).tokenClass, 'check-empty', reason);
+    if (reason === 'unresolved_lexical_object_role') {
+      const text = allNodes(renderGrammarReview(other, doc)).map(n => n.textContent).join('\n');
+      assert.match(text, /При прочит със сказуемно прилагателно\. Ролята на възможното допълнение не е установена\./);
+      assert.doesNotMatch(text, /При прочит като една именна група/);
+    }
   }
 });
 

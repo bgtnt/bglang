@@ -1,4 +1,4 @@
-import { renderGraph, roleName, edgeName, statusName } from "./graph.js";
+import { renderGraph, roleName, edgeName, statusName, edgeQualification } from "./graph.js";
 import { createAnalysisLane, draftSentence, groupTree, replacementRange, tokenAt } from "./live.js";
 import { renderEditorBackdrop, setBackdropSelection, syncEditorScroll } from "./editor-view.js";
 import { reviewIndex, renderChecks, renderVariants } from "./reviews.js";
@@ -58,7 +58,7 @@ function inspect(index) {
   }
   for (const edge of view.edges) {
     if (edge.from === index || edge.to === index)
-      facts.add(`${words.get(edge.from)} → ${words.get(edge.to)} · ${edgeName(edge.label)} · ${statusName(edge.status)}${edge.ruleId ? " · " + edge.ruleId : ""}`);
+      facts.add(`${words.get(edge.from)} → ${words.get(edge.to)} · ${edgeName(edge.label)} · ${statusName(edge.status)}${edge.ruleId ? " · " + edge.ruleId : ""}${edgeQualification(edge) ? " · " + edgeQualification(edge) : ""}`);
   }
   const list = document.createElement("ul");
   for (const fact of facts) {

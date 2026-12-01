@@ -18,6 +18,214 @@ public sealed class AgreementHttpTests
         string References, string ContextStatus, int SelectedRoles, string SyntaxRoute);
 
     [TestMethod, TestCategory("FullPackage"), DataRow("1"), DataRow("2")]
+    public async Task Mixed_predicative_agreement_retains_both_original_roles_and_neutral_rule_on_the_shared_wire(string version)
+    {
+        await ContextCompositionHttpTests.WithPackage(async (_, session, client) =>
+        {
+            const string neutral = "grammar.agreement.predicative_nominal.v1";
+            TextContextOptions options = new() { IncludeGrammarEvidence = true, IncludeNominalConstructions = true,
+                IncludeAdditionalRoleHeuristics = true };
+            (string Text, string Target, bool Mismatch, string CommonReplacement)[] cases =
+            [
+                ("Важен са личните ни документи.", "Важен", true, ""),
+                ("Важен са националните и местните референдуми.", "Важен", true, ""),
+                ("Подготвен са новите ми ученици.", "Подготвен", true, "Подготвени"),
+                ("Важни са личните ни документи.", "Важни", false, ""),
+                ("Подготвени са новите ми ученици.", "Подготвени", false, ""),
+                ("Те биха били подготвен.", "подготвен", false, "")
+            ];
+            foreach ((string text, string target, bool mismatch, string commonReplacement) in cases)
+            {
+                TextAnalysis direct = session.AnalyzeText(text, false, options, default);
+                TextDiagnostic[] warnings = direct.Diagnostics.Where(d => d.Code == "productive_predicative_agreement_mismatch").ToArray();
+                Assert.HasCount(mismatch ? 1 : 0, warnings, text);
+                if (mismatch)
+                {
+                    int token = direct.Tokens.Select((t, i) => (t, i)).Single(x => x.t.Text == target).i;
+                    TextReadingReference[] references = [new(token, 0), new(token, 1)];
+                    Assert.AreEqual(neutral, warnings[0].RuleId, text);
+                    Assert.AreEqual((text.IndexOf(target, StringComparison.Ordinal), target.Length), (warnings[0].Start, warnings[0].Length), text);
+                    CollectionAssert.AreEqual(references, warnings[0].Readings!.Where(r => r.TokenIndex == token).ToArray(), text);
+                    TextGrammarMatch match = direct.Grammar!.Matches.Single(m => m.RuleId == neutral);
+                    Assert.AreEqual(TextGrammarAssessment.Mismatch, match.Assessment, text);
+                    CollectionAssert.AreEqual(references, match.Conflicts.Single().Actual.ToArray(), text);
+                    if (commonReplacement.Length == 0) Assert.IsEmpty(match.Repairs, text);
+                    else Assert.IsTrue(match.Repairs.Any(r => r.Edits.Count == 1 && r.Edits[0].TokenIndex == token &&
+                        r.Edits[0].Replacement == commonReplacement), text);
+                    SyntaxTreeResult tree = SyntaxTreeProjection.Build(direct);
+                    Assert.IsTrue(tree.Edges.Any(e => e.Source == "grammar" && e.RuleId == neutral && e.To == token), text);
+                    Assert.IsFalse(tree.Edges.Any(e => e.RuleId == neutral && e.Qualification is not null), text);
+                }
+                JsonElement raw = default;
+                foreach (string format in new[] { HttpContract.RawFormat, SharedDonorResponse.AnalysisFormat })
+                {
+                    using JsonDocument encoded = await PostSharedSubject(client, version, text, format, options);
+                    using JsonDocument restored = Restore(encoded);
+                    JsonElement envelope = restored.RootElement;
+                    Assert.AreEqual(version, envelope.GetProperty("apiVersion").GetString());
+                    if (format == HttpContract.RawFormat) raw = envelope.Clone();
+                    else Assert.IsTrue(SharedDonorResponseTests.SameJson(raw, envelope), text);
+                    Assert.IsTrue(SharedDonorResponseTests.SameJson(JsonSerializer.SerializeToElement(direct, HttpContract.Json),
+                        envelope.GetProperty("data")), text);
+                }
+            }
+        });
+    }
+
+    [TestMethod, TestCategory("FullPackage"), DataRow("1"), DataRow("2")]
+    public async Task Bridged_nominal_subjects_round_trip_original_roles_and_independent_agreement_mutations(string version)
+    {
+        await ContextCompositionHttpTests.WithPackage(async (_, session, client) =>
+        {
+            TextContextOptions options = new() { IncludeGrammarEvidence = true, IncludeNominalConstructions = true,
+                IncludeAdditionalRoleHeuristics = true };
+            (string Text, string Expected, string Marker)[] cases =
+            [
+                ("Биха били готов новите ми ученици.", "productive_predicative_agreement_mismatch@10:5", "ми"),
+                ("Биха били готови новите ми ученици.", "", "ми"),
+                ("Готов е новите и старите ученици.", "productive_predicative_agreement_mismatch@0:5|productive_morphology_agreement_mismatch@6:1", "и"),
+                ("Готови са новите и старите ученици.", "", "и"),
+                ("Готов са новите и старите ученици.", "productive_predicative_agreement_mismatch@0:5", "и"),
+                ("Готови е новите и старите ученици.", "productive_morphology_agreement_mismatch@7:1", "и"),
+                ("Биха ми били готови новите ученици.", "", ""),
+                ("Биха ги били новите ученици.", "", ""),
+                ("Готови са новите ученици и старите учители.", "", ""),
+                ("Готови са синята и бялата кола.", "", ""),
+                ("Синята и бялата кола са готови.", "", ""),
+                ("😀. Биха били готов новите ми ученици.", "productive_predicative_agreement_mismatch@14:5", "ми")
+            ];
+            foreach ((string text, string expected, string markerText) in cases)
+            {
+                TextAnalysis direct = session.AnalyzeText(text, false, options, default);
+                CollectionAssert.AreEqual(expected.Length == 0 ? [] : expected.Split('|'), direct.Diagnostics.Where(d =>
+                    d.Code is "productive_predicative_agreement_mismatch" or "productive_attribute_agreement_mismatch" or FiniteCode)
+                    .Select(d => $"{d.Code}@{d.Start}:{d.Length}").ToArray(), text);
+                JsonElement raw = default;
+                foreach (string format in new[] { HttpContract.RawFormat, SharedDonorResponse.AnalysisFormat })
+                {
+                    using JsonDocument encoded = await PostSharedSubject(client, version, text, format, options);
+                    using JsonDocument restored = Restore(encoded);
+                    JsonElement envelope = restored.RootElement;
+                    Assert.AreEqual(version, envelope.GetProperty("apiVersion").GetString());
+                    if (format == HttpContract.RawFormat) raw = envelope.Clone();
+                    else Assert.IsTrue(SharedDonorResponseTests.SameJson(raw, envelope), text);
+                    Assert.IsTrue(SharedDonorResponseTests.SameJson(JsonSerializer.SerializeToElement(direct, HttpContract.Json),
+                        envelope.GetProperty("data")), text);
+                }
+                foreach (TextDiagnostic diagnostic in direct.Diagnostics.Where(d => d.Readings is not null))
+                    foreach (TextReadingReference reference in diagnostic.Readings!)
+                        Assert.IsTrue(reference.CompleteReadingIndex >= 0 && reference.CompleteReadingIndex <
+                            Complete(raw.GetProperty("data"), reference.TokenIndex).GetArrayLength(), text);
+                SyntaxTreeResult tree = SyntaxTreeProjection.Build(direct);
+                if (markerText.Length == 0)
+                {
+                    Assert.IsFalse(tree.Edges.Any(e => e.Label == "nominal_possessive"), text);
+                    if (text.Contains("синята", StringComparison.OrdinalIgnoreCase))
+                        Assert.IsFalse(tree.Edges.Any(e => e.Qualification == "copular_disagreement_if_copular"), text);
+                    continue;
+                }
+                int marker = direct.Tokens.Select((token, index) => (token, index)).Single(t => t.token.Text == markerText).index;
+                TextSyntaxCandidate subject = direct.Syntax!.Sentences.SelectMany(s => s.Candidates).Single(c =>
+                    c.Role == TextSyntaxRole.Subject && c.Start < direct.Tokens[marker].Start &&
+                    c.Start + c.Length > direct.Tokens[marker].Start);
+                Assert.IsFalse(subject.Targets.Any(t => t.TokenIndex == marker), text);
+                Assert.IsTrue(subject.Context.Any(c => c.TokenIndex == marker && c.Readings.Count > 0), text);
+                TextNominalPhrase phrase = direct.NominalConstructions!.Phrases.Single(p => p.Start == subject.Start && p.Length == subject.Length);
+                Assert.IsFalse(phrase.ModifierTokenIndices.Contains(marker), text);
+                Assert.AreEqual(markerText == "и", phrase.ConnectorTokenIndices.Contains(marker), text);
+                if (markerText != "и")
+                {
+                    Assert.IsTrue(direct.Syntax.Sentences.SelectMany(s => s.Candidates).Any(c => c.Role == TextSyntaxRole.Possessive &&
+                        c.Targets.Any(t => t.TokenIndex == marker && t.Readings.Count > 0)), text);
+                    Assert.IsTrue(tree.Edges.Any(e => e.Label == "nominal_possessive" && e.From == phrase.HeadTokenIndex && e.To == marker), text);
+                }
+            }
+            // 24 sequential requests per existing host; peer budget remains unchanged.
+        });
+    }
+
+    [TestMethod, TestCategory("FullPackage"), DataRow("1"), DataRow("2")]
+    public async Task Agreement_authority_keeps_lexical_ambiguity_and_all_finite_coordination_terminators_on_the_shared_wire(string version)
+    {
+        await ContextCompositionHttpTests.WithPackage(async (_, session, client) =>
+        {
+            const string copular = "grammar.agreement.copular_adjective.v1";
+            TextContextOptions options = new() { IncludeGrammarEvidence = true, IncludeAdditionalRoleHeuristics = true,
+                IncludeNominalConstructions = true };
+            (string Text, int Start, int Length, string Kind)[] examples =
+            [
+                ("Те никога не биха били сляп.", 23, 4, "attested"),
+                ("Биха били сляп те.", 10, 4, "attested"),
+                ("Сляп биха били те.", 0, 4, "attested"),
+                ("Те биха били слепи.", 13, 5, "attested"),
+                ("Биха били сляп новите деца.", 10, 4, "attested"),
+                ("Биха били интересна новите книги.", 10, 9, "unresolved"),
+                ("Те биха били щастлив.", 13, 7, "unresolved"),
+                ("Те биха били готово.", 13, 6, "unresolved"),
+                ("Те биха били готов.", 13, 5, "mismatch"),
+                ("Те биха били готови.", 13, 6, "compatible"),
+                ("Учителят обяснява и записваме в тетрадките.", 20, 9, "shared"),
+                ("Учителят обяснява и записваме в тетрадките!", 20, 9, "shared"),
+                ("Учителят обяснява и записваме в тетрадките?", 20, 9, "shared"),
+                ("Учителят обяснява и записваме в тетрадките", 20, 9, "shared")
+            ];
+            foreach ((string text, int start, int length, string kind) in examples)
+            {
+                TextAnalysis direct = session.AnalyzeText(text, false, options, default);
+                JsonElement raw = default;
+                foreach (string format in new[] { HttpContract.RawFormat, SharedDonorResponse.AnalysisFormat })
+                {
+                    using JsonDocument encoded = await PostSharedSubject(client, version, text, format, options);
+                    using JsonDocument restored = Restore(encoded);
+                    JsonElement envelope = restored.RootElement;
+                    Assert.AreEqual(version, envelope.GetProperty("apiVersion").GetString());
+                    if (format == HttpContract.RawFormat) raw = envelope.Clone();
+                    else Assert.IsTrue(SharedDonorResponseTests.SameJson(raw, envelope), text);
+                    Assert.IsTrue(SharedDonorResponseTests.SameJson(JsonSerializer.SerializeToElement(direct, HttpContract.Json),
+                        envelope.GetProperty("data")), text);
+                    if (kind == "shared") AssertSharedSubjectWire(envelope.GetProperty("data"), text, "20:9");
+                }
+                int target = direct.Tokens.Select((token, index) => (token, index))
+                    .Single(t => t.token.Start == start && t.token.Length == length).index;
+                Assert.AreEqual(direct.Tokens[target].Text, text.Substring(start, length));
+                SyntaxTreeResult tree = SyntaxTreeProjection.Build(direct);
+                if (kind is "attested" or "unresolved")
+                {
+                    Assert.IsFalse(direct.Diagnostics.Any(d => d.Code is "productive_predicative_agreement_mismatch" or
+                        "productive_attribute_agreement_mismatch" or FiniteCode), text);
+                    TextGrammarMatch match = direct.Grammar!.Matches.Single(m => m.RuleId == copular &&
+                        m.DependentTokenIndices.SequenceEqual(new[] { target }));
+                    Assert.AreEqual(TextGrammarAssessment.Ambiguous, match.Assessment, text);
+                    Assert.AreEqual(kind == "attested" ? "competing_predicative_role" : "unresolved_lexical_object_role", match.Reason, text);
+                    Assert.IsEmpty(match.Repairs, text);
+                    Assert.IsTrue(tree.Edges.Any(e => e.To == target && e.RuleId == copular && e.Status == "ambiguous"), text);
+                    Assert.AreEqual(match.Conflicts.Any(c => c.TokenIndex == target),
+                        tree.Edges.Any(e => e.To == target && e.Qualification == "copular_disagreement_if_copular"), text);
+                    Assert.IsTrue(tree.Edges.Where(e => e.Qualification is not null).All(e => e.To == target &&
+                        match.Conflicts.Any(c => c.TokenIndex == e.To && c.ExpectedFrom.Any(r => r.TokenIndex == e.From))), text);
+                    Assert.IsEmpty(tree.ConflictWarnings, text);
+                    Assert.IsFalse(tree.Suggestions.Any(s => s.Source == "grammar"), text);
+                }
+                else if (kind == "shared")
+                {
+                    SyntaxTreeDiagnostic warning = tree.Diagnostics.Single(d => d.Code == FiniteCode);
+                    Assert.AreEqual((start, length, SharedSubjectRule), (warning.Start, warning.Length, warning.RuleId), text);
+                    Assert.IsFalse(tree.Suggestions.Any(s => s.RuleId == SharedSubjectRule), text);
+                }
+                else
+                {
+                    Assert.AreEqual(kind == "mismatch", direct.Diagnostics.Any(d =>
+                        d.Code == "productive_predicative_agreement_mismatch" && d.Start == start && d.Length == length), text);
+                    Assert.AreEqual(kind == "mismatch" ? TextGrammarAssessment.Mismatch : TextGrammarAssessment.Compatible,
+                        direct.Grammar!.Matches.Single(m => m.RuleId == copular &&
+                            m.DependentTokenIndices.SequenceEqual(new[] { target })).Assessment, text);
+                }
+            }
+            // 28 requests per existing fixture host, within its unchanged default peer budget.
+        });
+    }
+
+    [TestMethod, TestCategory("FullPackage"), DataRow("1"), DataRow("2")]
     public async Task Shared_subject_coordination_round_trips_conditional_warnings_original_ranges_and_controls(string version)
     {
         await ContextCompositionHttpTests.WithPackage(async (_, session, client) =>
@@ -487,6 +695,51 @@ public sealed class AgreementHttpTests
                 CollectionAssert.AreEquivalent(new[] { "tokenIndex", "completeReadingIndex" }, reference.EnumerateObject().Select(p => p.Name).ToArray());
                 Assert.AreEqual((nounToken, 0), (reference.GetProperty("tokenIndex").GetInt32(), reference.GetProperty("completeReadingIndex").GetInt32()));
                 AssertNoun(data, nounToken);
+            }
+        });
+    }
+
+    [TestMethod, TestCategory("FullPackage"), DataRow("1"), DataRow("2")]
+    public async Task Lookup_bound_primary_clauses_roundtrip_valid_analysis_and_original_diagnostics_over_both_apis(string version)
+    {
+        await ContextCompositionHttpTests.WithPackage(async (_, session, client) =>
+        {
+            (string Text, string Code, string? Target)[] cases =
+            [
+                ("Къща-музей отвори, а новата книга е интересен.", "productive_predicative_agreement_mismatch", "интересен"),
+                ("Къща-музей отвори, а новата книга е интересна.", "productive_predicative_agreement_mismatch", null),
+                ("Вагон-ресторантът работи, а новата книга е интересен.", "productive_predicative_agreement_mismatch", "интересен"),
+                ("Каравелови дойдоха, а новата книга е интересен.", "productive_predicative_agreement_mismatch", "интересен"),
+                ("Къща-музей отвори, а новият книга пътува.", "productive_attribute_agreement_mismatch", "новият")
+            ];
+            foreach (TextContextOptions options in new TextContextOptions[]
+                { default, new() { IncludeAdditionalRoleHeuristics = true, IncludeGrammarEvidence = true } })
+            foreach (var item in cases)
+            {
+                using JsonDocument encoded = await PostSharedSubject(client, version, item.Text, HttpContract.RawFormat, options);
+                JsonElement data = encoded.RootElement.GetProperty("data");
+                TextAnalysis actual = data.Deserialize<TextAnalysis>(HttpContract.Json)!;
+                Assert.AreEqual(item.Text, actual.Text);
+                Assert.IsTrue(actual.Validation!.Available);
+                Assert.IsTrue(SharedDonorResponseTests.SameJson(data, JsonSerializer.SerializeToElement(
+                    session.AnalyzeText(item.Text, false, options, default), HttpContract.Json)));
+                TextDiagnostic[] warnings = actual.Diagnostics.Where(d => d.Code == item.Code).ToArray();
+                Assert.HasCount(item.Target is null ? 0 : 1, warnings, item.Text);
+                if (item.Target is null) continue;
+                TextDiagnostic warning = warnings.Single();
+                Assert.AreEqual((item.Text.LastIndexOf(item.Target, StringComparison.Ordinal), item.Target.Length),
+                    (warning.Start, warning.Length));
+                int target = actual.Tokens.Select((token, index) => (token, index)).Single(row =>
+                    row.token.Start == warning.Start && row.token.Length == warning.Length).index;
+                Assert.AreEqual(item.Target, actual.Tokens[target].Text);
+                Assert.IsNotNull(warning.Readings);
+                Assert.IsTrue(warning.Readings.Any(reference => reference.TokenIndex == target));
+                foreach (TextReadingReference reference in warning.Readings)
+                {
+                    TextReadingOccurrence occurrence = actual.ReadingInventory!.Occurrences.Single(row => row.TokenIndex == reference.TokenIndex);
+                    Assert.IsTrue(reference.CompleteReadingIndex >= 0 && reference.CompleteReadingIndex <
+                        actual.ReadingInventory.Sets[occurrence.ReadingSetIndex].ResolvedReadings.Count);
+                }
             }
         });
     }

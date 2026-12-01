@@ -329,22 +329,23 @@ internal static class TextPredicateLinkAnalyzer
     internal static bool Horizontal(string value, bool allowEmpty = false) =>
         (allowEmpty || value.Length > 0) && value.All(c => c is ' ' or '\t');
     private static IReadOnlyList<T> Freeze<T>(IEnumerable<T> rows) => Array.AsReadOnly(rows.ToArray());
-    internal static List<(int Start, int End)> QuoteSpans(string text, CancellationToken ct, bool protectBackticks = false, bool protectBrackets = false)
+    internal static List<(int Start, int End)> QuoteSpans(string text, CancellationToken ct, bool protectBackticks = false,
+        bool protectBrackets = false, bool includeNested = false)
     {
-        List<(int, int)> spans = [];
-        Stack<char> closing = new(); int start = 0;
+        List<(int Start, int End)> spans = [];
+        Stack<(char Close, int SpanIndex)> closing = new();
         for (int i = 0; i < text.Length; i++)
         {
             ct.ThrowIfCancellationRequested();
             char c = text[i];
-            if (closing.Count > 0 && c == closing.Peek())
+            if (closing.Count > 0 && c == closing.Peek().Close)
             {
-                closing.Pop();
-                if (closing.Count == 0) spans.Add((start, i + 1));
+                var scope = closing.Pop();
+                if (scope.SpanIndex >= 0) spans[scope.SpanIndex] = (spans[scope.SpanIndex].Start, i + 1);
                 continue;
             }
-            if (protectBrackets && closing.TryPeek(out char wrapper) && wrapper == '`') continue;
-            bool outsideQuote = closing.Count == 0 || closing.Peek() is ')' or ']' or '}';
+            if (protectBrackets && closing.TryPeek(out var wrapper) && wrapper.Close == '`') continue;
+            bool outsideQuote = closing.Count == 0 || closing.Peek().Close is ')' or ']' or '}';
             bool brackets = protectBrackets && outsideQuote;
             char close = c switch
             {
@@ -354,11 +355,15 @@ internal static class TextPredicateLinkAnalyzer
                     protectBackticks && c == '`' && (!protectBrackets || outsideQuote) ? c : '\0'
             };
             if (close == '\0') continue;
-            // Nested/open or unsupported unmatched wrappers keep the outer scope protected.
-            if (closing.Count == 0) start = i;
-            closing.Push(close);
+            // Reserve spans in source order. An unmatched opener protects through the end of the text.
+            int spanIndex = -1;
+            if (includeNested || closing.Count == 0)
+            {
+                spanIndex = spans.Count;
+                spans.Add((i, text.Length));
+            }
+            closing.Push((close, spanIndex));
         }
-        if (closing.Count > 0) spans.Add((start, text.Length));
         return spans;
     }
 }

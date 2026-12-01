@@ -29,10 +29,15 @@ export const EDGE_NAMES = Object.freeze({
   comma_separation: 'Разделяне със запетая', coordinating_conjunction: 'Съчинителна връзка',
   da_boundary: 'Граница с „да“', coordinated_da_boundary: 'Съчинена граница с „да“',
   nominal_modifier: 'Именно определение', nominal_connector: 'Именен съюз',
+  nominal_possessive: 'Притежателна връзка',
   grammar_constraint: 'Граматично условие'
 });
 
 export const roleName = role => ROLE_NAMES[role] ?? String(role ?? 'Неустановена роля');
+export const edgeQualification = edge => edge?.label === 'grammar_constraint' && edge?.status === 'ambiguous' &&
+  edge?.source === 'grammar' && edge?.ruleId === 'grammar.agreement.copular_adjective.v1' &&
+  edge?.qualification === 'copular_disagreement_if_copular'
+  ? 'При прочит с „съм“ прилагателното не се съгласува с подлога.' : '';
 export const statusName = status => STATUS_NAMES[status] ?? String(status ?? 'Без оценка');
 export function edgeName(label) {
   if (EDGE_NAMES[label]) return EDGE_NAMES[label];
@@ -98,6 +103,11 @@ function button(doc, text, action, disabled = false) {
   return node;
 }
 
+function focusPageControl(buttons, direction) {
+  const preferred = direction > 0 ? 1 : 0;
+  (buttons[preferred].disabled ? buttons[1 - preferred] : buttons[preferred]).focus({preventScroll: true});
+}
+
 function layout(state) {
   const start = state.tokenPage * TOKEN_PAGE_SIZE;
   const visible = state.tokens.slice(start, start + TOKEN_PAGE_SIZE);
@@ -150,7 +160,8 @@ function edgeDescription(state, edge) {
   const occurrence = index => index >= 0 ? ' [' + (index + 1) + ']' : '';
   return '„' + clip(from?.text, 48) + '“' + occurrence(edge.from) + ' → „' + clip(to?.text, 48) +
     '“' + occurrence(edge.to) + ' · ' + edgeName(edge.label) + ' · ' + statusName(edge.status) +
-    (edge.alternative ? ' · вариант ' + edge.alternative : '');
+    (edge.alternative ? ' · вариант ' + edge.alternative : '') +
+    (edgeQualification(edge) ? ' · ' + edgeQualification(edge) : '');
 }
 
 function draw(state) {
@@ -160,11 +171,17 @@ function draw(state) {
   const pages = Math.ceil(state.tokens.length / TOKEN_PAGE_SIZE);
   if (pages > 1) {
     const controls = html(doc, 'div', undefined, 'syntax-graph-controls');
-    const change = direction => { state.tokenPage += direction; state.edgePage = 0; draw(state); };
-    controls.append(button(doc, '← Предишни думи', () => change(-1), state.tokenPage === 0),
+    const change = direction => {
+      const keepFocus = state.pageButtons.includes(doc.activeElement);
+      state.tokenPage += direction; state.edgePage = 0; draw(state);
+      if (keepFocus) focusPageControl(state.pageButtons, direction);
+    };
+    state.pageButtons = [button(doc, '← Предишни думи', () => change(-1), state.tokenPage === 0),
+      button(doc, 'Следващи думи →', () => change(1), state.tokenPage === pages - 1)];
+    controls.append(state.pageButtons[0],
       html(doc, 'span', 'Токени ' + (view.start + 1) + '–' + (view.start + view.nodes.length) +
         ' от ' + state.tokens.length),
-      button(doc, 'Следващи думи →', () => change(1), state.tokenPage === pages - 1));
+      state.pageButtons[1]);
     root.append(controls);
   }
   if (!view.nodes.length) {
@@ -253,7 +270,7 @@ function draw(state) {
       details.open = state.detailsOpen;
       details.append(html(doc, 'summary', 'Връзки и варианти (' + view.relevant.length + ')'));
       const listHost = html(doc, 'div');
-      let listRendered = false;
+      let listRendered = false, pageButtons;
       function drawEdges() {
         listRendered = true;
         const list = html(doc, 'ol', undefined, 'syntax-edge-list');
@@ -267,12 +284,19 @@ function draw(state) {
           list.append(item);
         }
         const controls = html(doc, 'div', undefined, 'syntax-edge-controls');
-        const change = direction => { state.edgePage += direction; drawEdges(); };
-        if (view.relevant.length > EDGE_PAGE_SIZE)
-          controls.append(button(doc, '← Предишни връзки', () => change(-1), state.edgePage === 0),
+        const change = direction => {
+          const keepFocus = pageButtons.includes(doc.activeElement);
+          state.edgePage += direction; drawEdges();
+          if (keepFocus) focusPageControl(pageButtons, direction);
+        };
+        if (view.relevant.length > EDGE_PAGE_SIZE) {
+          pageButtons = [button(doc, '← Предишни връзки', () => change(-1), state.edgePage === 0),
+            button(doc, 'Следващи връзки →', () => change(1), edgeStart + EDGE_PAGE_SIZE >= view.relevant.length)];
+          controls.append(pageButtons[0],
             html(doc, 'span', 'Връзки ' + (edgeStart + 1) + '–' +
               Math.min(edgeStart + EDGE_PAGE_SIZE, view.relevant.length) + ' от ' + view.relevant.length),
-            button(doc, 'Следващи връзки →', () => change(1), edgeStart + EDGE_PAGE_SIZE >= view.relevant.length));
+            pageButtons[1]);
+        }
         listHost.replaceChildren(list, controls);
       }
       details.addEventListener('toggle', () => {

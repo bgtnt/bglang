@@ -50,6 +50,7 @@ internal static class SyntaxTreeEditorialProjection
         }).ToArray();
         List<SyntaxTreeSuggestion> suggestions = [];
         List<SyntaxTreeDiagnostic> conflictWarnings = [];
+        HashSet<int> conditionalCopularMatches = [];
         HashSet<int> boundaries = StringInfo.ParseCombiningCharacters(analysis.Text).Append(analysis.Text.Length).ToHashSet();
         var wordsBySpan = analysis.Tokens.Select((token, index) => (token, index)).Where(item => item.token.Kind == TokenKind.Word)
             .ToLookup(item => (item.token.Start, item.token.Length));
@@ -144,6 +145,14 @@ internal static class SyntaxTreeEditorialProjection
                 TextGrammarRule? rule = rules[match.RuleId].FirstOrDefault();
                 if (rule is null || match.Assessment is not (TextGrammarAssessment.Mismatch or TextGrammarAssessment.Ambiguous) ||
                     !ValidSpan(match.Start, match.Length) || !BoundConflicts(match)) continue;
+                if (match.Assessment == TextGrammarAssessment.Ambiguous &&
+                    match.RuleId == "grammar.agreement.copular_adjective.v1" &&
+                    (match.Reason is "competing_predicative_role" or "unresolved_lexical_object_role") &&
+                    match.ControllerTokenIndices.All(index => analysis.Tokens[index].Start >= match.Start &&
+                        (long)analysis.Tokens[index].Start + analysis.Tokens[index].Length <= (long)match.Start + match.Length) &&
+                    analysis.Sentences.Any(sentence => match.Start >= sentence.Start &&
+                        (long)match.Start + match.Length <= (long)sentence.Start + sentence.Length))
+                    conditionalCopularMatches.Add(matchIndex);
                 // The core reports this conflict even though it cannot choose which subject was intended.
                 if (match.Assessment == TextGrammarAssessment.Ambiguous && match.Reason == "disjoint_subject_predicate_locus" &&
                     match.DependentTokenIndices.Count == 1 && match.ControllerTokenIndices.Distinct().Count() >= 2 &&
@@ -170,7 +179,7 @@ internal static class SyntaxTreeEditorialProjection
                 }
             }
         }
-        return new(words, suggestions, conflictWarnings);
+        return new(words, suggestions, conflictWarnings, conditionalCopularMatches) { OriginalReadings = readings };
 
         bool ValidSpan(int start, int length) => length > 0 && start >= 0 && start <= analysis.Text.Length - length &&
             boundaries.Contains(start) && boundaries.Contains(start + length);
@@ -256,7 +265,11 @@ internal static class SyntaxTreeEditorialProjection
 }
 
 internal sealed record SyntaxTreeEditorialResult(IReadOnlyList<SyntaxTreeWordInfo> Words,
-    IReadOnlyList<SyntaxTreeSuggestion> Suggestions, IReadOnlyList<SyntaxTreeDiagnostic> ConflictWarnings);
+    IReadOnlyList<SyntaxTreeSuggestion> Suggestions, IReadOnlyList<SyntaxTreeDiagnostic> ConflictWarnings,
+    IReadOnlySet<int> ConditionalCopularMatches)
+{
+    internal IReadOnlyList<TextReadingSnapshot>[] OriginalReadings { get; init; } = [];
+}
 internal sealed record SyntaxTreeWordInfo(bool? Known, IReadOnlyList<string> Pos, IReadOnlyList<string> Lemmas,
     IReadOnlyList<string> Tags);
 internal sealed record SyntaxTreeSuggestion(string Id, string Group, string Source, string? RuleId, string? Code,

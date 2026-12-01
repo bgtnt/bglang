@@ -36,6 +36,8 @@ internal static class ClauseFusionAnalyzer
         OwnedAmbiguous = 3
     }
 
+    private enum SubstantiveObjectCoverage { Unresolved, AttestedPersonalUse, ReviewedPredicative }
+
     internal sealed record CopularAdjectiveClause(
         int ClauseId,
         bool IsMatrix,
@@ -58,7 +60,13 @@ internal static class ClauseFusionAnalyzer
         int PredicativeWordIndex,
         int[] PredicativeReadings,
         bool PredicativeCompeting,
-        bool FiniteCompatibleWithSubject);
+        bool PredicativeObjectUnresolved,
+        bool PostposedNominalBoundaryProven,
+        bool FiniteCompatibleWithSubject)
+    {
+        internal bool CoordinatedSubjectNumberUnresolved { get; init; }
+        internal bool MixedAdjectivePassiveReadings { get; init; }
+    }
 
     internal readonly record struct NominalArticleRole(int FirstTokenIndex, int HeadTokenIndex, ArticleExpectationKind Kind);
 
@@ -848,7 +856,8 @@ internal static class ClauseFusionAnalyzer
                         map.AreSpaceBridged(idx[p - 1], idx[p], ct));
                 bool singularPassiveVerb = hasThird && postFinite.All(r =>
                     predicate.Word.Readings[r].Features.Number == MorphologicalNumber.Singular);
-                postRoleProven = postFinite.Length > 0 && (nominal.PronounSubject ||
+                postRoleProven = postFinite.Length > 0 &&
+                    !HasLexicalNominalComplementRival(slots, predicate, postFinite, nominal) && (nominal.PronounSubject ||
                     (hasThird || initialAdjunctFront) && intransitive ||
                     passivePatient && !HasAnimateNominalHead(head, nominal.HeadReadings) &&
                     (directObjectFrame?.Invoke(predicate.Word, postFinite) == true ||
@@ -874,6 +883,7 @@ internal static class ClauseFusionAnalyzer
                 int[] lexicalReadings = lexicalSlot == predicate ? matchingVerb : lexicalSlot.Active;
                 bool nonLinking = lexicalSlot.Active.All(r => !IsLinkingOrSemiCopularLemma(lexicalSlot.Word.Readings[r].Lemma));
                 if (!postposedSeAcrossPpOrComma && matchingVerb.Length > 0 &&
+                    !HasLexicalNominalComplementRival(slots, lexicalSlot, lexicalReadings, postCand) &&
                     (postRoleProven || !IsExclusivelyFirstOrSecond(predicate.Word, verb.CarrierFiniteReadings) && nonLinking &&
                      (verb.HasReflexiveSe ||
                       (!verb.CopularCarrier || lexicalSlot != predicate) && AllowsPostverbalSubject(analysis, lexicalSlot, lexicalReadings, postCand,
@@ -895,6 +905,7 @@ internal static class ClauseFusionAnalyzer
         if (copularClause is not null)
         {
             if (copularClause.Disposition == CopularAdjectiveDisposition.OwnedMismatch && emitDiagnostic &&
+                !copularClause.MixedAdjectivePassiveReadings &&
                 (copularClause.IsConditional || copularClause.IsInvertedOrSpacedSimple))
             {
                 EmitCopularAdjectiveMismatch(slots, copularClause, canonicalKey, agreement);
@@ -3069,6 +3080,15 @@ internal static class ClauseFusionAnalyzer
         matchingVerbReadings.Any(r => verbSlot.Word.Readings[r].Features.DeclaredTransitivity == MorphologicalVerbTransitivity.Intransitive) ||
         verbFrames is not null && AllowsPostverbalSubjectByFrames(analysis, verbSlot, matchingVerbReadings, verbFrames, maxDirectObjectRatio);
 
+    private static bool HasLexicalNominalComplementRival(
+        WordSlot[] slots, WordSlot predicate, int[] predicateReadings, NominalChunk nominal) =>
+        // LexIT attests спя ... сън despite the verb's intransitive declaration.
+        // This lemma pair leaves an unmarked nominal role open; it does not prove an object.
+        !nominal.PronounSubject && !nominal.FullMasculineSingular &&
+        predicateReadings.Any(r => Norm(predicate.Word.Readings[r].Lemma) == "спя") &&
+        nominal.HeadReadings.Any(r => slots[nominal.HeadWord].Word.Readings[r] is var row &&
+            row.Features.PartOfSpeech == MorphologicalPartOfSpeech.Noun && Norm(row.Lemma) == "сън");
+
     private static bool AllowsPostverbalSubjectByFrames(
         TextAnalysis analysis,
         WordSlot verbSlot,
@@ -4176,6 +4196,45 @@ internal static class ClauseFusionAnalyzer
 
         NominalChunk subj = nonTemporalPre.Length == 1 ? nonTemporalPre[0] : nonTemporalPost[0];
         bool subjectBeforeVerb = nonTemporalPre.Length == 1;
+        NominalStructuralProjection.Binding? subjPhrase = null;
+        bool extendedNominal = false;
+        int nominalLowerBound = subjectBeforeVerb ? idx[bodyStart] : verb.LastWordIndex + 1;
+        bool hasNominalMarker = !subj.PronounSubject && subj.HeadWord > nominalLowerBound &&
+            Enumerable.Range(nominalLowerBound, subj.HeadWord - nominalLowerBound).Any(w =>
+                slots[w].Word.CanonicalText == "и" || BulgarianFunctionWords.HasAny(slots[w].Word.CanonicalText,
+                    FunctionWordClasses.PossessiveOrDativeClitic));
+        if (hasNominalMarker && subj.LastWord == subj.HeadWord)
+        {
+            var phrase = NominalStructuralProjection.BindHead(map.Analysis.Text, map.Sentence, map.Analysis.Tokens,
+                map.Words, subj.HeadWord, ct, allowPossessiveCliticBridge: true,
+                minWordIndex: nominalLowerBound,
+                allowPersonalPossessiveClitics: true);
+            if (phrase is not null && phrase.Bridges.Any(b => b.Conjunction is not null || b.PossessiveClitic is not null))
+            {
+                var measured = NominalStructuralProjection.Measure(phrase, ct);
+                var coherentHeads = measured?.Heads.Where(h => h.Attributes.All(a => a.Length > 0)).ToArray() ?? [];
+                if (coherentHeads.Length == 0) return false;
+                MorphologicalNumber[] numbers = coherentHeads.Select(h => h.Number).Distinct().ToArray();
+                MorphologicalGender?[] genders = coherentHeads.Select(h => h.Gender).Distinct().ToArray();
+                int[] coherentHeadRows = coherentHeads.SelectMany(h => h.Members).Distinct().Order().ToArray();
+                subj = subj with
+                {
+                    FirstWord = phrase.Participants[0].WordIndex,
+                    HeadReadings = coherentHeadRows,
+                    Number = numbers.Length == 1 ? numbers[0] : null,
+                    Gender = genders.Length == 1 ? genders[0] : null,
+                    FullMasculineSingular = IsCarrierArticle(slots[phrase.Participants[0].WordIndex], MorphologicalArticle.Full),
+                    ShortMasculineSingular = IsCarrierArticle(slots[phrase.Participants[0].WordIndex], MorphologicalArticle.Short),
+                    Coherent = true
+                };
+                subjPhrase = phrase with { Participants = phrase.Participants.Select((m, i) => m with
+                {
+                    RoleReadings = i + 1 == phrase.Participants.Count ? coherentHeadRows :
+                        coherentHeads.SelectMany(h => h.Attributes[i]).Distinct().Order().ToArray()
+                }).ToArray() };
+                extendedNominal = true;
+            }
+        }
         if (!subj.Coherent || subj.ShortMasculineSingular || subj.TemporalAdjunct ||
             subj.HeadReadings.Length == 0 || subj.LastWord != subj.HeadWord)
             return false;
@@ -4198,7 +4257,7 @@ internal static class ClauseFusionAnalyzer
 
         int[] subjRows;
         bool subjCompeting;
-        NominalStructuralProjection.Binding? subjPhrase = null;
+        bool coordinatedSubjectNumberUnresolved = false;
         TokenView subjWord = subjHeadSlot.Word;
         if (subj.PronounSubject)
         {
@@ -4234,13 +4293,12 @@ internal static class ClauseFusionAnalyzer
             else
             {
                 int npMinWord = subjectBeforeVerb ? 0 : verb.LastWordIndex + 1;
-                subjPhrase = NominalStructuralProjection.BindHead(
+                subjPhrase ??= NominalStructuralProjection.BindHead(
                     map.Analysis.Text, map.Sentence, map.Analysis.Tokens, map.Words, subj.HeadWord, ct,
                     minWordIndex: npMinWord);
                 if (subjPhrase is null ||
-                    subjPhrase.Participants.Count != subj.HeadWord - subj.FirstWord + 1 ||
                     subjPhrase.Participants[0].WordIndex != subj.FirstWord ||
-                    subjPhrase.Bridges.Any(b => b.Kind != NominalStructuralProjection.BridgeKind.Whitespace))
+                    !CompleteNominalCore(subjPhrase))
                 {
                     return false;
                 }
@@ -4258,7 +4316,7 @@ internal static class ClauseFusionAnalyzer
                 if (!firstDefinite)
                     return false;
 
-                var modifiers = subjPhrase.Participants.Take(subj.HeadWord - subj.FirstWord).ToArray();
+                var modifiers = subjPhrase.Participants.SkipLast(1).ToArray();
                 if (modifiers.Any(m => !m.Word.Readings.Any(row =>
                         IsCopularAttributeModifier(row) || IsDemonstrativeDeterminerReading(m.Word, row))))
                     return false;
@@ -4270,6 +4328,11 @@ internal static class ClauseFusionAnalyzer
                                       !Guard.IsSuppressedPresentActiveNounHomograph(m.Word, row))
                         .Any(row => !IsCopularAttributeModifier(row) && !IsDemonstrativeDeterminerReading(m.Word, row)));
                 subjCompeting |= modifierCompeting;
+                // Coordinated singular attributes can denote several referents sharing one written head.
+                // Their source singular tuple is not proof of a singular semantic controller (ОПР §24.2).
+                coordinatedSubjectNumberUnresolved = subj.Number == MorphologicalNumber.Singular &&
+                    subjPhrase.Bridges.Any(b => b.Conjunction is not null);
+                subjCompeting |= coordinatedSubjectNumberUnresolved;
             }
         }
 
@@ -4345,15 +4408,20 @@ internal static class ClauseFusionAnalyzer
         if (!predInitial && char.IsUpper(predSlot.Word.Token.Text[0]))
             return false;
         int[] rawPred = NonPlaceholderReadings(predSlot.Word, sentenceInitial: predInitial);
-        if (rawPred.Length == 0 || !rawPred.All(r =>
-                predSlot.Word.Readings[r].Category == Category.Adjective &&
+        bool allAdjectives = rawPred.Length > 0 && rawPred.All(r => IndefiniteAdjective(predSlot.Word.Readings[r]));
+        // ADJ and passive readings share nominal agreement, without sharing a lexical or syntactic interpretation.
+        // Admit that union only under a pure simple copula and an independently proved subject.
+        bool mixedAdjectivePassive = !allAdjectives && isSimple && extendedNominal && !subjCompeting &&
+            rawPred.Any(r => IndefiniteAdjective(predSlot.Word.Readings[r])) &&
+            rawPred.Any(r => Guard.IsMeasuredPassiveAttribute(predSlot.Word.Readings[r].Features)) &&
+            rawPred.All(r => IndefiniteAdjective(predSlot.Word.Readings[r]) ||
                 predSlot.Word.Readings[r].Features is
-                {
-                    PartOfSpeech: MorphologicalPartOfSpeech.Adjective,
-                    Article: MorphologicalArticle.Indefinite,
-                    HasConflictingFeatures: false,
-                    HasUnrecognizedFeatures: false
-                } && Guard.HasNominalAxes(predSlot.Word.Readings[r].Features)))
+                    { Article: null or MorphologicalArticle.Indefinite, HasConflictingFeatures: false, HasUnrecognizedFeatures: false } f &&
+                Guard.IsMeasuredPassiveAttribute(f)) &&
+            NonPlaceholderReadings(headVerbSlot.Word,
+                IsSentenceInitialWord(map.Analysis, map.Sentence, verb.FiniteCarrierWordIndex, headVerbSlot.Word))
+                .All(r => copulaFiniteRows.Contains(r));
+        if (!allAdjectives && !mixedAdjectivePassive)
         {
             return false;
         }
@@ -4382,14 +4450,16 @@ internal static class ClauseFusionAnalyzer
             if (!tailMatchesSubj)
                 return false;
         }
-        else if (!subjectBeforeVerb && !finiteCompatible)
+        else if (!subjectBeforeVerb && !finiteCompatible && (!extendedNominal || subjCompeting))
         {
             return false;
         }
 
         bool tailCompeting = isConditional && tailHasNonParticipleHomograph;
-        bool lexicalSubstantiveCompeting = isConditional && lexicalTransitiveTail &&
-            predRows.Any(r => HasDocumentedSubstantiveUse(predSlot.Word.Readings[r]));
+        SubstantiveObjectCoverage objectCoverage = isConditional && lexicalTransitiveTail
+            ? SubstantiveObjectUse(predSlot.Word, predRows)
+            : SubstantiveObjectCoverage.ReviewedPredicative;
+        bool lexicalSubstantiveCompeting = objectCoverage != SubstantiveObjectCoverage.ReviewedPredicative;
         bool predCompeting = tailCompeting || lexicalSubstantiveCompeting;
         if (!subjCompeting && subjPhrase is not null &&
             NominalStructuralProjection.AssessPartition(
@@ -4410,6 +4480,7 @@ internal static class ClauseFusionAnalyzer
                 { Number: MorphologicalNumber.Singular, Gender: MorphologicalGender.Masculine or MorphologicalGender.Feminine });
 
         bool anyAdjAgree = false, allAdjAgree = true;
+        bool sharedNumberConflict = true, sharedGenderConflict = true;
         foreach (int sr in subjRows)
         foreach (int pr in predRows)
         {
@@ -4422,7 +4493,12 @@ internal static class ClauseFusionAnalyzer
                           Guard.NominalTupleMatches((sn, sf.Gender ?? pf.Gender), (pf.Number, pf.Gender));
             anyAdjAgree |= agrees;
             allAdjAgree &= agrees;
+            sharedNumberConflict &= sn != pf.Number;
+            sharedGenderConflict &= sn == MorphologicalNumber.Singular && pf.Number == MorphologicalNumber.Singular &&
+                sf.Gender is not null && pf.Gender is not null && sf.Gender != pf.Gender;
         }
+        if (mixedAdjectivePassive && !anyAdjAgree && !sharedNumberConflict && !sharedGenderConflict)
+            predCompeting = true;
 
         CopularAdjectiveDisposition disposition = subjCompeting || predCompeting || isPoliteSingular || (anyAdjAgree && !allAdjAgree)
             ? CopularAdjectiveDisposition.OwnedAmbiguous
@@ -4456,8 +4532,38 @@ internal static class ClauseFusionAnalyzer
             PredicativeWordIndex: predWordIndex,
             PredicativeReadings: predRows,
             PredicativeCompeting: predCompeting,
-            FiniteCompatibleWithSubject: finiteCompatible);
+            PredicativeObjectUnresolved: objectCoverage == SubstantiveObjectCoverage.Unresolved,
+            PostposedNominalBoundaryProven: subjPhrase is not null && !subjCompeting &&
+                predWordIndex < subj.FirstWord && !anyAdjAgree,
+            FiniteCompatibleWithSubject: finiteCompatible)
+        {
+            CoordinatedSubjectNumberUnresolved = coordinatedSubjectNumberUnresolved,
+            MixedAdjectivePassiveReadings = mixedAdjectivePassive
+        };
         return true;
+
+        static bool IndefiniteAdjective(ReadingView row) => row.Category == Category.Adjective &&
+            row.Features is
+                { PartOfSpeech: MorphologicalPartOfSpeech.Adjective, Article: MorphologicalArticle.Indefinite,
+                    HasConflictingFeatures: false, HasUnrecognizedFeatures: false } && Guard.HasNominalAxes(row.Features);
+
+        bool CompleteNominalCore(NominalStructuralProjection.Binding phrase)
+        {
+            if (phrase.Bridges.Any(b => b.Kind is not (NominalStructuralProjection.BridgeKind.Whitespace or
+                    NominalStructuralProjection.BridgeKind.ConjunctionAnd))) return false;
+            var covered = phrase.Participants.Select(p => p.Word.OriginalIndex).ToHashSet();
+            foreach (var bridge in phrase.Bridges)
+            {
+                TokenView? marker = bridge.Conjunction ?? bridge.PossessiveClitic;
+                if (marker is not null)
+                {
+                    if (bridge.WitnessReadings.Count == 0 || !covered.Add(marker.OriginalIndex)) return false;
+                }
+                else if (bridge.TokenIndex is not null) return false;
+            }
+            return Enumerable.Range(phrase.Participants[0].WordIndex, phrase.Head.WordIndex - phrase.Participants[0].WordIndex + 1)
+                .All(w => covered.Contains(slots[w].Word.OriginalIndex));
+        }
     }
 
     private static ContextOverlayInput BuildCopularMatrixOverlayInput(
@@ -4544,6 +4650,14 @@ internal static class ClauseFusionAnalyzer
                     roles.Add(new(ContextOverlayRole.Attribute, member.Word.OriginalIndex, member.Word.Token.Start,
                         member.Word.Token.Length, member.RoleReadings.Order().ToArray(), ["clause_fusion_nominal_modifier"]));
                 }
+            }
+            foreach (var bridge in phrase.Bridges)
+            {
+                TokenView? marker = bridge.Conjunction ?? bridge.PossessiveClitic;
+                if (marker is not null)
+                    roles.Add(new(ContextOverlayRole.NominalContext, marker.OriginalIndex, marker.Token.Start, marker.Token.Length,
+                        bridge.WitnessReadings.ToArray(), [bridge.PossessiveClitic is not null
+                            ? "clause_fusion_nominal_possessive" : "clause_fusion_nominal_connector"]));
             }
         }
         agreement.Add(new(predWord.OriginalIndex, Selectable: false, AgreementLane, Score: 0,
@@ -4762,9 +4876,9 @@ internal static class ClauseFusionAnalyzer
             .Order()
             .ToArray();
         if (predSupport.Length == 0) return false;
-        // An independently attested substantive can fill the lexical homograph's object slot.
-        // Preserve that alternative without inventing a noun reading or declaring the clause correct.
-        if (lexicalTransitiveTail && predSupport.Any(r => HasDocumentedSubstantiveUse(predSlot.Word.Readings[r])))
+        // A real transitive homograph needs independently reviewed role coverage. Missing lexical
+        // coverage does not exclude an object, and does not create a noun reading either.
+        if (lexicalTransitiveTail && SubstantiveObjectUse(predSlot.Word, predSupport) != SubstantiveObjectCoverage.ReviewedPredicative)
             return false;
 
         int[] copulaReadings = isCopula
@@ -4874,18 +4988,40 @@ internal static class ClauseFusionAnalyzer
         return EmitPredicativeSubjMismatch(slots, subj, predSlot, predSupport, headVerbSlot.Word, copulaReadings, canonicalKey, agreement, copularParticiple);
     }
 
-    private static bool HasDocumentedSubstantiveUse(ReadingView row)
+    private static SubstantiveObjectCoverage SubstantiveObjectUse(TokenView word, int[] readings)
+    {
+        SubstantiveObjectCoverage coverage = SubstantiveObjectCoverage.ReviewedPredicative;
+        foreach (int reading in readings)
+        {
+            SubstantiveObjectCoverage row = SubstantiveObjectUse(word.Readings[reading]);
+            if (row == SubstantiveObjectCoverage.AttestedPersonalUse)
+                return row;
+            if (row == SubstantiveObjectCoverage.Unresolved)
+                coverage = row;
+        }
+        return coverage;
+    }
+
+    private static SubstantiveObjectCoverage SubstantiveObjectUse(ReadingView row)
     {
         if (row.Features is not { PartOfSpeech: MorphologicalPartOfSpeech.Adjective, Number: not null } f)
-            return false;
-        // Positive finite coverage: BAS RBE невинен §11, виновен §4, болен §5.
-        // https://ibl.bas.bg/rbe/lang/bg/невинен/ ; /виновен/ ; /болен/
+            return SubstantiveObjectCoverage.Unresolved;
+        // Positive, form-bounded personal uses: RBE невинен §11, виновен §4, болен §5,
+        // сляп §7, глух §7, ням §5 (https://ibl.bas.bg/rbe/lang/bg/<lemma>/).
+        // These are role alternatives over the original adjective rows, never injected noun rows.
+        // The ordinary ready predicative is retained in the reviewed non-neuter local domain.
+        // RBE готов §6 also has a neuter substantive: neither that form nor an unreviewed lemma
+        // is excluded merely because the finite personal-use inventory does not name it.
         return Norm(row.Lemma) switch
         {
-            "невинен" => f.Number == MorphologicalNumber.Plural || f.Gender == MorphologicalGender.Masculine,
-            "виновен" => f.Number == MorphologicalNumber.Plural || f.Gender is MorphologicalGender.Masculine or MorphologicalGender.Feminine,
-            "болен" => true,
-            _ => false
+            "невинен" when f.Number == MorphologicalNumber.Plural || f.Gender == MorphologicalGender.Masculine =>
+                SubstantiveObjectCoverage.AttestedPersonalUse,
+            "виновен" when f.Number == MorphologicalNumber.Plural || f.Gender is MorphologicalGender.Masculine or MorphologicalGender.Feminine =>
+                SubstantiveObjectCoverage.AttestedPersonalUse,
+            "болен" or "сляп" or "глух" or "ням" => SubstantiveObjectCoverage.AttestedPersonalUse,
+            "готов" when f.Number == MorphologicalNumber.Plural || f.Gender is MorphologicalGender.Masculine or MorphologicalGender.Feminine =>
+                SubstantiveObjectCoverage.ReviewedPredicative,
+            _ => SubstantiveObjectCoverage.Unresolved
         };
     }
 
@@ -8042,14 +8178,13 @@ internal static class ClauseFusionAnalyzer
             if (v2FirstPos != c2.BodyStartPos || v2LastPos < v2FirstPos || !HasCleanSelectionTokens(map, v2, subj, ct))
                 break;
 
-            bool establishedPair = fullMasculineSubject && clauseIndex == 1 && establishedDelimiter;
             WordSlot v2Slot = slots[v2.FiniteCarrierWordIndex];
-            if (!establishedPair && (initialDaComplement || v1.CopularCarrier || v2.HasDaComplement ||
+            if (initialDaComplement || v1.CopularCarrier || v2.HasDaComplement ||
                 idx2.Skip(v2LastPos + 1).Any(w => slots[w].Word.CanonicalText == "да") ||
                 clauseIndex + 1 < map.Clauses.Count && map.Clauses[clauseIndex + 1].Boundary.Kind is
                     ClauseBoundaryKind.Subordinator or ClauseBoundaryKind.PrepositionalSubordinator ||
                 !NonPlaceholderReadings(v2Slot.Word, sentenceInitial: false).All(r => v2Slot.Word.Readings[r].Category == Category.Verb) ||
-                Enumerable.Range(1, idx2.Length - 1).Any(p => !map.AreSpaceBridged(idx2[p - 1], idx2[p], ct))))
+                Enumerable.Range(1, idx2.Length - 1).Any(p => !map.AreSpaceBridged(idx2[p - 1], idx2[p], ct)))
                 break;
 
             bool[] gov2 = MarkGovernedPhrases(map, idx2, c2.BodyStartPos, idx2.Length - 1, v2FirstPos, v2LastPos, ct);
@@ -8063,7 +8198,7 @@ internal static class ClauseFusionAnalyzer
             // lexical alternative, including the 2/3sg syncretism of past forms:
             // that second-person row does not eliminate an impersonal reading.
             // A dative experiencer also licenses other past alternatives.
-            if (!establishedPair && v2.HasReflexiveSe &&
+            if (v2.HasReflexiveSe &&
                 allFin2.Any(r => v2Slot.Word.Readings[r].Features is
                     { Person: MorphologicalPerson.Third, Number: MorphologicalNumber.Singular }) &&
                 (v2.CarrierClitics().DativeCliticWordIndex >= 0 ||
@@ -8078,14 +8213,13 @@ internal static class ClauseFusionAnalyzer
                 .Any(p => !gov2[p] && NominativePronounReadings(slots[idx2[p]], slots[idx2[p - 1]]).Length > 0);
             bool hasPostSubj2 = hasPostNomPron2 || post2.Any(np => np.FullMasculineSingular) ||
                 HasCompatiblePostverbalSubject(slots, post2, v2Slot, allFin2) ||
-                !establishedPair && post2.Any(np => !np.TemporalAdjunct && !np.ShortMasculineSingular);
+                post2.Any(np => !np.TemporalAdjunct && !np.ShortMasculineSingular);
             if (allFin2.Length == 0 || hasPostSubj2)
                 break;
 
             // Participant evidence can license an inclusive or switched implicit subject.
-            // Preserve the established first-pair check and include later complements for new links.
-            if (!establishedPair)
-                RecordParticipants(idx2.Skip(v2LastPos + 1));
+            // A full article establishes the initial subject, never identity with an omitted one.
+            RecordParticipants(idx2.Skip(v2LastPos + 1));
             bool alternateController = allFin2.Any(r =>
             {
                 MorphologicalFeatures f = v2Slot.Word.Readings[r].Features;
@@ -8117,9 +8251,7 @@ internal static class ClauseFusionAnalyzer
                 AddSubjectRelation(slots, subj, v2, allFin2, canonicalKey, agreement,
                     subj.PronounSubject ? "pronoun_subject_clause_mismatch" : "nominal_subject_clause_mismatch",
                     mismatch: true, subjectProven: true,
-                    relationEvidence: establishedPair ? null : SharedSubjectCoordinationConditional);
-            if (establishedPair)
-                RecordParticipants(idx2.Skip(v2LastPos + 1));
+                    relationEvidence: SharedSubjectCoordinationConditional);
             previousClause = c2;
         }
 
