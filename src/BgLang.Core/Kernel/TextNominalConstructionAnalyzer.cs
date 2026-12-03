@@ -31,7 +31,8 @@ internal static class TextNominalConstructionAnalyzer
             {
                 ct.ThrowIfCancellationRequested();
                 NominalStructuralProjection.Binding? owned = postPredicativeSubjects?.GetValueOrDefault(words[head].OriginalIndex);
-                if ((owned ?? NominalStructuralProjection.BindHead(analysis.Text, sentence, analysis.Tokens, words, head, ct)) is { } binding)
+                if ((owned ?? NominalStructuralProjection.BindHead(analysis.Text, sentence, analysis.Tokens, words, head, ct,
+                    allowCompoundClassifier: true)) is { } binding)
                 {
                     sentencePhrases.Add(Project(binding, null));
                     bindings.Add(binding);

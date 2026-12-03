@@ -20,6 +20,7 @@ internal static class PredicativeGrammarEvidence
         ControllerBinding? Controller = null, IReadOnlyList<TextReadingReference>? Bridges = null,
         NominalStructuralProjection.Binding? CompetingTail = null)
     {
+        internal VerbalComplexKind? FiniteConstruction { get; init; }
         internal bool SuppressDirectPredicativeDiagnostic { get; init; }
         internal bool UnresolvedLexicalObjectRole { get; init; }
         internal bool CoordinatedControllerNumberUnresolved { get; init; }
@@ -164,6 +165,7 @@ internal static class PredicativeGrammarEvidence
                         if (!isImpersonalConditionalModal &&
                             BindPair(left, depWord, active: true, analyticDisambiguated: isConditionalAux || hasFutureMarker) is { } active)
                         {
+                            if (isConditionalAux) active = active with { FiniteConstruction = VerbalComplexKind.Conditional };
                             List<TextReadingReference>? allBridges = preAuxBridges;
                             if (postAuxBridges is not null)
                             {
@@ -366,6 +368,8 @@ internal static class PredicativeGrammarEvidence
                 if (marker.CanonicalText == "не" && Exact(marker) && marker.Readings.All(row => row.Features is
                     { PartOfSpeech: MorphologicalPartOfSpeech.Particle, HasUnrecognizedFeatures: false, HasConflictingFeatures: false }))
                     return Subject(prev2, References(marker, Rows(marker, _ => true)));
+                if (VerbalComplexBinder.IsConditionalAuxiliary(words[groupStart].CanonicalText, null) && DisambiguatedAdverb(marker))
+                    return Subject(prev2, References(marker, Rows(marker, IsCleanAdverbRow)));
                 if (!allowClitic) return null;
                 int[] markers = ReflexiveMarkerReadings(marker);
                 if (markers.Length == 0) markers = Guard.AccusativeCliticReadings(marker, ct);
@@ -379,6 +383,8 @@ internal static class PredicativeGrammarEvidence
                     if (controllers.Length == 0) return null;
                     int scopeStart = word.Token.Start;
                     bool competing = word.CanonicalText != "те" && controllers.Length != word.Readings.Count;
+                    if (VerbalComplexBinder.IsConditionalAuxiliary(words[groupStart].CanonicalText, null) &&
+                        word.Readings.All(row => PersonalSubjectReadingOrCompanion(word, row))) competing = false;
                     var subject = new ControllerBinding(word, controllers, competing, Markers: markers);
                     if (index == coreStart)
                     {
@@ -593,6 +599,37 @@ internal static class PredicativeGrammarEvidence
         return new(word, rows, kind, competing);
     }
 
+    // In "бяха готови вечерта" the predicative can end before a bare temporal noun.
+    // Adjacency alone cannot attach that noun to the predicative on either side of the relation.
+    internal static bool HasTemporalBoundary(string text, IReadOnlyList<Word> words, int head, int first, CancellationToken ct)
+    {
+        if (head < first + 2 || !Guard.CanBeBareTemporalAdjunct(words[head])) return false;
+        int predicate = head - 1;
+        Word dependent = words[predicate];
+        if (!Exact(dependent) || !dependent.Readings.Any(Adjectival) || !HorizontalGap(predicate)) return false;
+
+        int carrier = predicate - 1;
+        while (carrier >= first && HorizontalGap(carrier) && DisambiguatedAdverb(words[carrier]))
+        {
+            ct.ThrowIfCancellationRequested();
+            carrier--;
+        }
+        if (carrier < first || !HorizontalGap(carrier)) return false;
+        bool compound = VerbalComplexBinder.TryGetBylParticipleReadings(words[carrier], out _);
+        if (compound)
+        {
+            carrier--;
+            if (carrier < first || !HorizontalGap(carrier)) return false;
+        }
+        Word finite = words[carrier];
+        return Exact(finite) && finite.Readings.Any(TextPredicateLinkAnalyzer.CopularCarrier) &&
+            (finite.Readings.All(r => TextPredicateLinkAnalyzer.CopularCarrier(r) || Guard.IsSourcePlaceholder(finite, r)) ||
+             compound && VerbalComplexBinder.IsConditionalAuxiliary(finite.CanonicalText, carrier > 0 ? words[carrier - 1].CanonicalText : null));
+
+        bool HorizontalGap(int left) => words[left + 1].OriginalIndex == words[left].OriginalIndex + 1 &&
+            Guard.WordsHorizontal(text, words[left], words[left + 1]);
+    }
+
     private static bool HasAdjectivalTail(TextAnalysis analysis, SentenceSpan sentence, IReadOnlyList<Word> words,
         int coreLast, int index, Word finite, int[] finiteRows, Word dependent, int[] dependentRows,
         CancellationToken ct, out NominalStructuralProjection.Binding? competing)
@@ -607,6 +644,10 @@ internal static class PredicativeGrammarEvidence
         }
         if (cursor == last) return CoreTerminalTail(analysis, sentence, words, last, last);
         Word next = words[cursor + 1];
+        if (cursor + 1 == last && Guard.CanBeBareTemporalAdjunct(next) &&
+            Guard.WordsHorizontal(analysis.Text, words[cursor], next) &&
+            CoreTerminalTail(analysis, sentence, words, last, last))
+            return true;
         if (CommaBefore(analysis, sentence, next, out _) && (cursor + 1 == last && IsVocative(next) &&
             CoreTerminalTail(analysis, sentence, words, last, last) ||
             Guard.SubordinateConnectorReadings(next, ct).Length > 0)) return true;
@@ -687,7 +728,10 @@ internal static class PredicativeGrammarEvidence
     private static bool ExactAdverb(Word word) => Exact(word) && word.Readings.All(IsCleanAdverbRow);
 
     private static bool DisambiguatedPreDependentAdverb(Word word, Word next, bool active) =>
-        Exact(word) && Exact(next) &&
+        DisambiguatedAdverb(word) && Exact(next) && BindDependent(next, active) is not null &&
+        (active || !next.Readings.Any(CommonNoun));
+
+    private static bool DisambiguatedAdverb(Word word) => Exact(word) &&
         word.Readings.Any(IsCleanAdverbRow) &&
         word.Readings.All(row => IsCleanAdverbRow(row) || SourcePlaceholder(word, row) || Guard.IsUnwrittenCapitalizedReading(word, row) ||
             OrdinaryAttribute(row) && row.Features is
@@ -697,9 +741,7 @@ internal static class PredicativeGrammarEvidence
                 Article: MorphologicalArticle.Indefinite,
                 HasConflictingFeatures: false,
                 HasUnrecognizedFeatures: false
-            }) &&
-        BindDependent(next, active) is not null &&
-        (active || !next.Readings.Any(CommonNoun));
+            });
 
     private static bool IsVocative(Word word) => Exact(word) && word.Readings.All(row =>
         row.Features is { PartOfSpeech: MorphologicalPartOfSpeech.Noun, HasConflictingFeatures: false, RawTag: { } tag } &&
@@ -739,6 +781,12 @@ internal static class PredicativeGrammarEvidence
 
     private static bool SourcePlaceholder(Word word, ContextLanes.ReadingView row) =>
         row.SourceGenericUnknown && row.Lemma.Trim().ToLowerInvariant() == word.CanonicalText;
+
+    private static bool PersonalSubjectReadingOrCompanion(Word word, ContextLanes.ReadingView row) =>
+        SourcePlaceholder(word, row) || Guard.LicensedSubject(word.CanonicalText, row) ||
+        word.CanonicalText == "те" && (row.Category == ContextLanes.Category.Particle || Guard.IsAccusativeCliticReading(row)) ||
+        word.CanonicalText == "ти" && (row.Category == ContextLanes.Category.Particle || row.Features.IsShortForm == true) ||
+        word.CanonicalText == "вие" && row.Category == ContextLanes.Category.Verb;
 
     private static bool CommonNoun(ContextLanes.ReadingView row) => row.Category == ContextLanes.Category.Noun &&
         row.Features.PartOfSpeech == MorphologicalPartOfSpeech.Noun && Guard.HasNominalAxes(row.Features);
@@ -876,6 +924,7 @@ internal static class PredicativeGrammarEvidence
             .ToArray();
         return new Frame(finite, finiteRows, dependents, controller, nominalMarkers)
         {
+            FiniteConstruction = owned.IsConditional ? VerbalComplexKind.Conditional : null,
             SuppressDirectPredicativeDiagnostic = owned.IsConditional || owned.IsInvertedOrSpacedSimple,
             UnresolvedLexicalObjectRole = owned.PredicativeObjectUnresolved,
             CoordinatedControllerNumberUnresolved = owned.CoordinatedSubjectNumberUnresolved,
@@ -963,7 +1012,10 @@ internal static class PredicativeGrammarEvidence
 
         void Offer(Word word, int[] rows, TextGrammarConstraint axes)
         {
-            foreach (var form in GrammarRepairForms.Find(word, rows, axes, lexicon, acquire, ct))
+            if (word == frame.Finite && frame.FiniteConstruction == VerbalComplexKind.Conditional &&
+                frame.Controller is not { Competing: false }) return;
+            foreach (var form in GrammarRepairForms.Find(word, rows, axes, lexicon, acquire, ct,
+                word == frame.Finite ? frame.FiniteConstruction : null))
             {
                 ct.ThrowIfCancellationRequested();
                 bool editsHead = word == frame.Controller?.Head;
@@ -983,6 +1035,8 @@ internal static class PredicativeGrammarEvidence
                 if (editsHead && phrase is not null)
                     phrase = GrammarRepairForms.Replace(phrase, phrase.Participants.Count - 1, form);
                 if (!FrameAgrees(phrase, relations, word, changed, ct)) continue;
+                if (repairs.Any(repair => repair.Edits.Count == 1 && repair.Edits[0].TokenIndex == word.OriginalIndex &&
+                    repair.Edits[0].Replacement == form.Surface)) continue;
                 var genderRelation = relations.FirstOrDefault(relation => relation.UsesController && relation.Target == word &&
                     relation.Constraint == TextGrammarConstraint.NumberGender);
                 bool unmeasuredGender = (frame.FiniteRows.Length == 0 || word != frame.Finite) && !editsHead &&
@@ -1243,11 +1297,7 @@ internal static class PredicativeGrammarEvidence
         {
             string pc = firstWord.CanonicalText;
             int[] pronRows = Rows(firstWord, row => Guard.LicensedSubject(pc, row));
-            if (pronRows.Length > 0 &&
-                firstWord.Readings.All(row => SourcePlaceholder(firstWord, row) || Guard.LicensedSubject(pc, row) ||
-                    pc == "те" && (row.Category == ContextLanes.Category.Particle || Guard.IsAccusativeCliticReading(row)) ||
-                    pc == "ти" && (row.Category == ContextLanes.Category.Particle || row.Features.IsShortForm == true) ||
-                    pc == "вие" && row.Category == ContextLanes.Category.Verb))
+            if (pronRows.Length > 0 && firstWord.Readings.All(row => PersonalSubjectReadingOrCompanion(firstWord, row)))
             {
                 return new ControllerBinding(firstWord, pronRows, Competing: false, Markers: markers);
             }

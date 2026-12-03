@@ -16,14 +16,14 @@ Invoke-RestMethod -Uri 'https://bglang.map.bg/api/v2/' | ConvertTo-Json -Depth 4
 
 ## Подготовка и стартиране
 
-Изисква се **.NET SDK 10.0.403** (от [`global.json`](../../global.json)) и четирите файла от [`bglang-v0.2.0-alpha.8-runtime.zip`](https://github.com/bgtnt/bglang/releases/download/v0.2.0-alpha.8/bglang-v0.2.0-alpha.8-runtime.zip), проверени спрямо [`SHA256SUMS`](https://github.com/bgtnt/bglang/releases/download/v0.2.0-alpha.8/SHA256SUMS) от изданието [`v0.2.0-alpha.8`](https://github.com/bgtnt/bglang/releases/tag/v0.2.0-alpha.8).
+Изисква се **.NET SDK 10.0.403** (от [`global.json`](../../global.json)) и четирите файла от [`bglang-v0.2.0-alpha.9-runtime.zip`](https://github.com/bgtnt/bglang/releases/download/v0.2.0-alpha.9/bglang-v0.2.0-alpha.9-runtime.zip), проверени спрямо [`SHA256SUMS`](https://github.com/bgtnt/bglang/releases/download/v0.2.0-alpha.9/SHA256SUMS) от изданието [`v0.2.0-alpha.9`](https://github.com/bgtnt/bglang/releases/tag/v0.2.0-alpha.9).
 
 Поставете четирите runtime файла (`manifest.json`, `lexicon.v3.jsonl`, `word-formation.v0.json`, `lexeme-annotations.v1.json`) в подпапка `./runtime` на изходния код (профил `CurrentGraphStress`, `bglang-neutral:9e9a4f441f679542`, manifest SHA-256 `9db1df176daea9b703ebbf42022c7b1b871f2daecaa5d9178e0b788408f2e853`). От корена на хранилището:
 
 ```powershell
 $env:BgLang__ManifestPath = (Resolve-Path './runtime/manifest.json').Path
 $env:BgLang__ManifestSha256 = '9db1df176daea9b703ebbf42022c7b1b871f2daecaa5d9178e0b788408f2e853'
-dotnet run --project apps/BgLang.Web/BgLang.Web.csproj -c Release -p:Version=0.2.0-alpha.8 -p:InformationalVersion=v0.2.0-alpha.8
+dotnet run --project apps/BgLang.Web/BgLang.Web.csproj -c Release -p:Version=0.2.0-alpha.9 -p:InformationalVersion=v0.2.0-alpha.9
 ```
 
 Хостът проверява целия пакет и сравнява хеша на манифеста преди да отвори порта; невалиден или различен пакет спира стартирането.
@@ -44,6 +44,8 @@ dotnet run --project apps/BgLang.Web/BgLang.Web.csproj -c Release -p:Version=0.2
 Invoke-RestMethod -Uri 'http://127.0.0.1:5070/api/v2/' | ConvertTo-Json -Depth 4
 ```
 
+В Alpha 9 редакторът предлага „бих“ за „Аз би бил тук.“ и „Не мога“ за „Немога.“. В „успешна бизнес среща“ думата „среща“ определя формата на „успешна“. За „успешен бизнес среща“ има предложение „успешна“. При „Документите бяха подготвени сутринта.“ няма погрешно предупреждение за съгласуване със „сутринта“. [Примери и граници](../../packaging/RELEASE-CANDIDATE.md#промени-в-v020-alpha9).
+
 ## Конфигурация и ограничения на хоста
 
 Всички настройки могат да се подават чрез променливи на средата (с двойна долна черта `__`) или аргументи на командния ред:
@@ -51,7 +53,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:5070/api/v2/' | ConvertTo-Json -Depth 4
 | Настройка | Стойност по подразбиране | Описание |
 | --- | --- | --- |
 | `BgLang__ManifestPath` | *(задължителна)* | Път до `manifest.json` на зареждания пакет. |
-| `BgLang__ManifestSha256` | *(задължителна)* | Точният 64-знаков SHA-256 хеш на `manifest.json` (`9db1df176daea9b703ebbf42022c7b1b871f2daecaa5d9178e0b788408f2e853` за `v0.2.0-alpha.8`). |
+| `BgLang__ManifestSha256` | *(задължителна)* | Точният 64-знаков SHA-256 хеш на `manifest.json` (`9db1df176daea9b703ebbf42022c7b1b871f2daecaa5d9178e0b788408f2e853` за `v0.2.0-alpha.9`). |
 | `BgLang:RequestsPerMinute` | `30` | Положително цяло число за лимит на `POST` заявките на минута на клиентски IP (включително невалидни заявки). Отразява се в `GET /api/v2/`. |
 | `BgLang:ResponseByteLimit` | `67108864` (`64 MiB`) | Максимален размер в UTF-8 байтове на успешен отговор при count-only preflight; над него се връща `413 response-too-large` без частично орязване. |
 | `ASPNETCORE_URLS` / `--urls` | `http://127.0.0.1:5070` | Локален адрес и порт за слушане. |

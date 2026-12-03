@@ -2981,7 +2981,7 @@ internal static class ClauseFusionAnalyzer
         if (modStart == headPos)
         {
             // Definite day-part nouns ("сутринта", "вечерта", "нощта") function as bare or adverb-modified temporal adjuncts.
-            if (headSurface is "сутринта" or "вечерта" or "нощта" ||
+            if (Guard.IsDefiniteDaypart(headSurface) ||
                 headSurface == "обед" && modStart > clauseStartPos &&
                 slots[idx[modStart - 1]].Word.CanonicalText is "вчера" or "днес" or "утре" or "снощи" or "сутрин" or "вечер")
                 return true;

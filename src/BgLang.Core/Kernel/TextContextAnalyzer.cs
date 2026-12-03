@@ -517,11 +517,12 @@ internal static class TextContextAnalyzer
                 NominalStructuralProjection.Binding? owned = postPredicativeSubjects?.GetValueOrDefault(words[head].OriginalIndex);
                 if (owned is not null) minWord = owned.Participants[0].WordIndex;
                 var binding = owned ?? NominalStructuralProjection.BindHead(analysis.Text, sentence, analysis.Tokens, words, head, ct,
-                    exactContiguous: true, allowDegreeGraph: true, allowPossessiveCliticBridge: true, minWordIndex: minWord);
+                    exactContiguous: true, allowDegreeGraph: true, allowPossessiveCliticBridge: true, minWordIndex: minWord,
+                    allowCompoundClassifier: true);
                 if (binding is null || binding.Participants.Count < 2)
                 {
                     if (grammar is not null && NominalStructuralProjection.BindHead(analysis.Text, sentence,
-                        analysis.Tokens, words, head, ct, minWordIndex: minWord) is { Participants.Count: > 1 } candidate)
+                        analysis.Tokens, words, head, ct, minWordIndex: minWord, allowCompoundClassifier: true) is { Participants.Count: > 1 } candidate)
                     {
                         bool incomplete = candidate.Participants.Any(member => !member.Word.Complete ||
                             member.Word.UsesGraph || member.RoleReadings.Count == 0);
@@ -533,8 +534,7 @@ internal static class TextContextAnalyzer
                 head = binding.Participants[0].WordIndex;
                 bool competing = competingTails.Contains((binding.Start, binding.Length)) ||
                     NominalStructuralProjection.AssessPartition(analysis.Text, words, head, binding.Head.WordIndex, ct) !=
-                        NominalStructuralProjection.Partition.None ||
-                    ClassifierCompoundHead(binding);
+                        NominalStructuralProjection.Partition.None;
                 bool catalogCompeting = (grammar is not null || openScope) && (competing || CoordinatedAlternative(binding, minWord));
                 if (catalogCompeting) grammar?.Add(new(binding,
                     NominalStructuralProjection.Measure(binding, ct), "competing_nominal_construction"));
@@ -633,34 +633,6 @@ internal static class TextContextAnalyzer
             }
             if (terminal || openScope)
                 AppendGenderedNumeralDiagnostics(analysis, sentence, morphology, words, protectedSpans, terminal, output, grammar, numeralGrammar, ct);
-            bool ClassifierCompoundHead(NominalStructuralProjection.Binding binding)
-            {
-                int last = binding.Head.WordIndex;
-                if (last + 1 >= words.Count) return false;
-                ContextLanes.TokenView mid = binding.Head.Word, outerNoun = words[last + 1];
-                if (outerNoun.OriginalIndex != mid.OriginalIndex + 1 || outerNoun.UsesGraph || !outerNoun.Complete ||
-                    !analysis.Text.AsSpan(mid.Token.Start + mid.Token.Length,
-                        outerNoun.Token.Start - mid.Token.Start - mid.Token.Length).Trim().IsEmpty ||
-                    !mid.Readings.All(r => r.Features is
-                        {
-                            PartOfSpeech: MorphologicalPartOfSpeech.Noun,
-                            Number: MorphologicalNumber.Singular,
-                            Article: MorphologicalArticle.Indefinite,
-                            Gender: MorphologicalGender.Masculine or MorphologicalGender.Neuter
-                        }) ||
-                    !outerNoun.Readings.All(r => r.Category == ContextLanes.Category.Noun ||
-                        ContextEvidenceGuards.IsSourcePlaceholder(outerNoun, r) ||
-                        ContextEvidenceGuards.IsUnwrittenCapitalizedReading(outerNoun, r)))
-                    return false;
-                var outerWords = binding.Participants.Take(binding.Participants.Count - 1)
-                    .Select(m => m.Word)
-                    .Append(outerNoun)
-                    .ToArray();
-                return ContextLanes.NominalMembers(outerWords, outerWords.Length - 1, ct,
-                    allowAdnominalReadings: true,
-                    sentenceInitialFirst: binding.Participants[0].WordIndex == 0) is { } outerPhrase &&
-                    outerPhrase.Heads.Any(h => h.Attributes.All(rows => rows.Length > 0));
-            }
             bool CoordinatedAlternative(NominalStructuralProjection.Binding binding, int minWordIndex)
             {
                 int last = binding.Head.WordIndex;

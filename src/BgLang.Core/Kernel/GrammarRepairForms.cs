@@ -24,12 +24,15 @@ internal static class GrammarRepairForms
     }
 
     internal static IEnumerable<Alternative> Find(Word word, IReadOnlyList<int> sourceRows, TextGrammarConstraint constraint,
-        IRuntimeLexicon lexicon, Func<string, BulgarianStressLookup.ExactInventory> acquire, CancellationToken ct)
+        IRuntimeLexicon lexicon, Func<string, BulgarianStressLookup.ExactInventory> acquire, CancellationToken ct,
+        VerbalComplexKind? finiteConstruction = null)
     {
         ct.ThrowIfCancellationRequested();
         if (sourceRows.Count == 0 || word.Token.Analysis is not { } display) yield break;
         var original = acquire(display.Word);
         var measured = sourceRows.Select(row => word.Readings[row]).ToArray();
+        bool conditional = finiteConstruction == VerbalComplexKind.Conditional && constraint == TextGrammarConstraint.PersonNumber;
+        if (conditional && measured.Any(row => !TextPredicateLinkAnalyzer.ConditionalCarrier(word.CanonicalText, row))) yield break;
         bool syncreticModifier = constraint == TextGrammarConstraint.NumberGender &&
             measured.All(r => IsAdnominalModifierReading(word, r));
         HashSet<int> owners = [];
@@ -43,7 +46,7 @@ internal static class GrammarRepairForms
             owners.Add(current);
         }
 
-        HashSet<string> forms = new(StringComparer.Ordinal);
+        HashSet<(string Surface, MorphologicalPerson? Person, MorphologicalNumber? Number)> forms = [];
         string[] lemmas = syncreticModifier
             ? measured.Select(r => r.Lemma).Distinct(StringComparer.Ordinal).ToArray()
             : [measured[0].Lemma];
@@ -66,9 +69,10 @@ internal static class GrammarRepairForms
                 Readings = [candidateRow]
             };
             if (key == word.CanonicalText || !form.Form.All(char.IsLetter) ||
+                conditional && !TextPredicateLinkAnalyzer.ConditionalCarrier(key, candidateRow) ||
                 !measured.Any(row => SameOutsideConstraint(word, row, preWord, candidateRow, constraint))) continue;
             string surface = TextValidationAnalyzer.MatchArticleCase(word.Token.Text, form.Form);
-            if (!forms.Add(surface)) continue;
+            if (!forms.Add((surface, conditional ? formFeatures.Person : null, conditional ? formFeatures.Number : null))) continue;
             var exact = acquire(surface);
             bool exactHasReal = exact.ResolvedReadings.Any(raw =>
                 !(raw.PartOfSpeech == "unknown:500" && raw.Lemma.Trim().ToLowerInvariant() == key));
@@ -98,6 +102,10 @@ internal static class GrammarRepairForms
                     CanonicalText = key,
                     Readings = [.. measured, candidate]
                 };
+                // Conditional auxiliaries share a dictionary aorist paradigm. Retain the bound construction
+                // and this generated person/number tuple; lexical homographs such as "бия" remain in the inventory.
+                if (conditional && (!TextPredicateLinkAnalyzer.ConditionalCarrier(key, candidate) ||
+                    candidate.Features.Person != formFeatures.Person || candidate.Features.Number != formFeatures.Number)) continue;
                 if (Guard.IsUnwrittenCapitalizedReading(candidateWord, candidate, sentenceInitial: false) ||
                     Guard.IsSyncreticVocativeCompanion(candidateWord, candidate) ||
                     syncreticModifier &&

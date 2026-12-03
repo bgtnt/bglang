@@ -374,11 +374,20 @@ internal static class ContextEvidenceGuards
                 HasNominalAxes(r.Features) && r.Features.Article is null or MorphologicalArticle.Indefinite);
     }
 
-    internal static bool IsCompoundClassifierLoanNoun(string canonical) =>
-        canonical is "секс" or "бизнес" or "фитнес" or "джаз" or "рок" or "поп" or
+    internal static bool IsCompoundClassifier(ContextLanes.TokenView word, ContextLanes.TokenView head) =>
+        word.CanonicalText is "секс" or "бизнес" or "фитнес" or "джаз" or "рок" or "поп" or
             "шоу" or "арт" or "офис" or "интернет" or "видео" or "аудио" or "радио" or
             "фото" or "авто" or "тест" or "спорт" or "експерт" or "старт" or "блог" or
-            "уеб" or "чат" or "кеш";
+            "уеб" or "чат" or "кеш" or "тенис" or "голф" or "фолк" or "лоби" or "пиар" or "спа" ||
+        // БЕРОН §55.2 attests these combinations. Inflection belongs to their second noun.
+        word.CanonicalText is "имейл" or "лифт" or "паркинг" && head.Readings.Any(r =>
+            r.Category == ContextLanes.Category.Noun &&
+            (word.CanonicalText, r.Lemma) is ("имейл", "съобщение") or ("лифт", "карта") or ("паркинг", "място"));
+
+    // These nouns also occur as preposed modifiers (ИБЕ, Мониторинг 2018–2020, §2.1.1.2).
+    // The construction alone supplies insufficient evidence for a correction or a definite head.
+    internal static bool HasCompetingClassifierUse(string canonical) =>
+        canonical is "гост" or "хоби" or "пъзел" or "спрей" or "маркетинг" or "бранд" or "медия";
 
     internal static bool IsSyncreticVocativeCompanion(ContextLanes.TokenView word, ContextLanes.ReadingView row)
     {
@@ -689,13 +698,6 @@ internal static class ContextEvidenceGuards
             return text.AsSpan(from, words[next].Token.Start - from).IndexOfAny(",!\u2013\u2014-") >= 0;
         }
 
-        static bool WordsHorizontal(string text, ContextLanes.TokenView left, ContextLanes.TokenView right)
-        {
-            int from = left.Token.Start + left.Token.Length;
-            return right.Token.Start > from &&
-                   TextPredicateLinkAnalyzer.Horizontal(text[from..right.Token.Start]);
-        }
-
         static bool CleanLeadingTrivia(string text, int sentenceStart, int firstWordStart) =>
             sentenceStart >= 0 && firstWordStart >= sentenceStart && firstWordStart <= text.Length &&
             IsCleanTriviaOrPictographSpan(text.AsSpan(sentenceStart, firstWordStart - sentenceStart));
@@ -750,6 +752,21 @@ internal static class ContextEvidenceGuards
                     "25" or "28b" or "31a" or "32a" or "33a" or "35a" or "41a" or "41b" or "42" or "43" ||
                 BulgarianTextNormalizer.NormalizeKey(row.Lemma) is "хора" or "дете" or "момче" or "момиче");
     }
+
+    internal static bool WordsHorizontal(string text, ContextLanes.TokenView left, ContextLanes.TokenView right)
+    {
+        int from = left.Token.Start + left.Token.Length;
+        return right.Token.Start > from && text.AsSpan(from, right.Token.Start - from).IndexOfAnyExcept(' ', '\t') < 0;
+    }
+
+    internal static bool IsDefiniteDaypart(string surface) => surface is "сутринта" or "вечерта" or "нощта";
+
+    // These definite singular nouns also admit a prepositionless adjunct reading.
+    internal static bool CanBeBareTemporalAdjunct(ContextLanes.TokenView word) =>
+        (IsDefiniteDaypart(word.CanonicalText) || word.CanonicalText is "зимата" or "лятото" or "пролетта" or "есента") &&
+        word.Complete && !word.UsesGraph && word.Readings.Any(r => r.Features is
+            { PartOfSpeech: MorphologicalPartOfSpeech.Noun, Number: MorphologicalNumber.Singular,
+              Article: MorphologicalArticle.Definite, HasConflictingFeatures: false, HasUnrecognizedFeatures: false });
 
     internal static bool IsTemporalOrMeasureLemma(string normalizedLemma) =>
         normalizedLemma is "година" or "седмица" or "месец" or "ден" or "денонощие" or "нощ" or "вечер" or "сутрин" or "утро" or

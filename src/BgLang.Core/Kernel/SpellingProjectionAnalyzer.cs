@@ -119,11 +119,10 @@ internal static class SpellingProjectionAnalyzer
                 continue;
             }
 
-            // These two normative spelling cells precede a fuzzy one-word projection.
-            // Raw fuzzy alternatives and every graph hypothesis remain separate, unchanged evidence.
             string joined = BulgarianTextNormalizer.NormalizeKey(token.Text);
-            if ((joined is "незнам" or "неможе") &&
-                TryProjectReviewedNegation(tokens, tokenIndex, joined, lexicon,
+            if (joined.Length > 2 && joined.StartsWith("не", StringComparison.Ordinal) &&
+                !joined.StartsWith("недо", StringComparison.Ordinal) &&
+                TryProjectVerbNegation(tokens, tokenIndex, joined, lexicon,
                     sentenceInitialWords.Contains(token.Start), cancellationToken, out string separated))
             {
                 diagnostics.Add(new(JoinedNegationCode, token.Start, token.Length, JoinedNegationRuleId)
@@ -149,10 +148,8 @@ internal static class SpellingProjectionAnalyzer
         return diagnostics;
     }
 
-    // BERON62.3: reviewed незнам → не знам / неможе → не може only, not a productive split engine.
-    // Complete suffix rows may contain homographs (знам/interjection, може/unknown:500).
-    // A finite witness licenses the named spelling cell; this never claims unanimous POS.
-    private static bool TryProjectReviewedNegation(IReadOnlyList<TokenAnalysis> tokens, int index,
+    // BERON §62.3. Preserve whole-word lexical and graph evidence, including the productive недо- prefix.
+    private static bool TryProjectVerbNegation(IReadOnlyList<TokenAnalysis> tokens, int index,
         string joined, IRuntimeLexicon lexicon, bool allowCapitalized, CancellationToken ct, out string projection)
     {
         projection = string.Empty;
@@ -180,23 +177,41 @@ internal static class SpellingProjectionAnalyzer
         SuffixReadingCursor whole = lexicon.OpenExactCursor(joined);
         ct.ThrowIfCancellationRequested();
         if (whole.TryRead(out _) || !whole.Complete) return false;
-        string suffix = joined[2..], lemma = joined == "незнам" ? "знам" : "мога";
-        MorphologicalPerson person = joined == "незнам" ? MorphologicalPerson.First : MorphologicalPerson.Third;
+        string suffix = joined[2..];
         SuffixReadingCursor cursor = lexicon.OpenExactCursor(suffix);
         ct.ThrowIfCancellationRequested();
-        bool finite = false;
+        bool finite = false, competingReading = false, reviewedWitness = false, takesDa = false;
         while (cursor.TryRead(out WordReading reading))
         {
             ct.ThrowIfCancellationRequested();
             if (!StringComparer.Ordinal.Equals(BulgarianTextNormalizer.NormalizeKey(reading.Form), suffix)) return false;
             MorphologicalFeatures f = reading.Features;
-            finite |= StringComparer.Ordinal.Equals(BulgarianTextNormalizer.NormalizeKey(reading.Lemma), lemma) &&
-                f.PartOfSpeech == MorphologicalPartOfSpeech.Verb && f.VerbForm == MorphologicalVerbForm.Finite &&
-                f.Person == person && f.Number == MorphologicalNumber.Singular && f.Tense == MorphologicalTense.Present &&
-                !f.HasUnrecognizedFeatures && !f.HasConflictingFeatures;
+            if (f is not { PartOfSpeech: MorphologicalPartOfSpeech.Verb, VerbForm: MorphologicalVerbForm.Finite,
+                Person: not null, Number: not null, Tense: not null } || !SentenceClauseMap.IsCleanOrBenignLegacyVerb(f, reading))
+            {
+                competingReading = true;
+                continue;
+            }
+            finite = true;
+            string lemma = BulgarianTextNormalizer.NormalizeKey(reading.Lemma);
+            reviewedWitness |= f.Number == MorphologicalNumber.Singular && f.Tense == MorphologicalTense.Present &&
+                (suffix, lemma, f.Person) is ("знам", "знам", MorphologicalPerson.First) or ("може", "мога", MorphologicalPerson.Third);
+            takesDa |= lemma is "искам" or "трябва" or "трябвам";
         }
         ct.ThrowIfCancellationRequested();
         if (!cursor.Complete || !finite) return false;
+        if (suffix is "може" or "знам")
+        {
+            if (!reviewedWitness) return false;
+        }
+        else if (competingReading)
+        {
+            // E.g. иска is also a noun form. Only the verbal reading takes a да-complement here.
+            int next = index + 1;
+            while (next < tokens.Count && tokens[next].Kind == TokenKind.Whitespace) next++;
+            if (!takesDa || next >= tokens.Count || tokens[next].Kind != TokenKind.Word ||
+                !string.Equals(tokens[next].Text, "да", StringComparison.OrdinalIgnoreCase)) return false;
+        }
         projection = token.Text[..2] + " " + token.Text[2..];
         return true;
     }

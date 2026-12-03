@@ -53,18 +53,26 @@ internal static class NominalStructuralProjection
     internal static Binding? BindHead(string text, SentenceSpan sentence, IReadOnlyList<TokenAnalysis> sourceTokens,
         IReadOnlyList<ContextLanes.TokenView> words, int headWordIndex, CancellationToken ct, bool exactContiguous = false,
         bool allowDegreeGraph = false, bool allowPossessiveCliticBridge = false, bool allowArticledDeterminer = false,
-        int minWordIndex = 0, bool allowPersonalPossessiveClitics = false)
+        int minWordIndex = 0, bool allowPersonalPossessiveClitics = false, bool allowCompoundClassifier = false)
     {
         ct.ThrowIfCancellationRequested();
         if (sentence.Start < 0 || sentence.Length < 0 || (long)sentence.Start + sentence.Length > text.Length)
             throw new ArgumentException("Nominal sentence is outside original UTF16 source.");
         if (minWordIndex < 0 || (uint)headWordIndex >= (uint)words.Count || headWordIndex < minWordIndex) return null;
+        bool classifier = allowCompoundClassifier && headWordIndex >= minWordIndex + 2 && HasClassifierBeforeHead();
+        if (classifier && (words[headWordIndex - 1].Readings.All(r => r.Category != ContextLanes.Category.Noun) ||
+            words[headWordIndex].Readings.Any(r => r.Category == ContextLanes.Category.Verb)) &&
+            !CanPrunePositionalVerbHomograph(headWordIndex, ContextLanes.Category.Noun))
+            classifier = false;
         Member? head = MemberAt(headWordIndex, ContextLanes.Category.Noun, MorphologicalPartOfSpeech.Noun);
         if (head is null) return null;
+        if (PredicativeGrammarEvidence.HasTemporalBoundary(text, words, headWordIndex, minWordIndex, ct))
+            minWordIndex = headWordIndex;
         List<Member> reversed = [head];
         List<Bridge> bridges = [];
         List<Member> adverbials = [];
-        int current = headWordIndex;
+        // The classifier belongs to the phrase span but has no agreement axes for the modifier.
+        int current = classifier ? headWordIndex - 1 : headWordIndex;
         while (current > minWordIndex)
         {
             ct.ThrowIfCancellationRequested();
@@ -160,6 +168,34 @@ internal static class NominalStructuralProjection
             reversed.AsReadOnly(), bridges.AsReadOnly(),
             adverbials.Count > 0 ? adverbials.AsReadOnly() : null);
 
+        bool HasClassifierBeforeHead()
+        {
+            var modifier = words[headWordIndex - 2];
+            var middle = words[headWordIndex - 1];
+            var outer = words[headWordIndex];
+            if (!IsClassifierPair(middle, outer) || !Horizontal(modifier, middle) || !Horizontal(middle, outer) ||
+                !(HasAdnominalModifierReading(modifier) || SentenceClauseMap.IsDegreeGraphModifier(modifier)) ||
+                !outer.Readings.Any(r => r.Features.PartOfSpeech == MorphologicalPartOfSpeech.Noun &&
+                    r.Features.Article == MorphologicalArticle.Indefinite && ContextEvidenceGuards.HasNominalAxes(r.Features)) ||
+                outer.Readings.Any(r => r.Category == ContextLanes.Category.Noun && ContextEvidenceGuards.IsTemporalOrMeasureLemma(r.Lemma)))
+                return false;
+
+            // A preposed object can follow a complete subject: "Старият поп писма чете."
+            int verb = headWordIndex + 1;
+            while (verb < words.Count && Horizontal(words[verb - 1], words[verb]) &&
+                words[verb].Readings.Count > 0 && words[verb].Readings.All(r => r.Features.PartOfSpeech == MorphologicalPartOfSpeech.Particle))
+                verb++;
+            return verb >= words.Count || !Horizontal(words[verb - 1], words[verb]) ||
+                !words[verb].Readings.Any(r => TextPredicateLinkAnalyzer.Finite(r) &&
+                    r.Features is { Person: MorphologicalPerson.Third, Number: MorphologicalNumber.Singular,
+                        DeclaredTransitivity: MorphologicalVerbTransitivity.Transitive }) ||
+                !middle.Readings.Any(n => modifier.Readings.Any(a =>
+                    ContextEvidenceGuards.ModifierAgreement(modifier, a, n.Features, includeAdnominalReadings: true, phraseInitial: true)));
+        }
+
+        bool Horizontal(ContextLanes.TokenView left, ContextLanes.TokenView right) =>
+            right.OriginalIndex == left.OriginalIndex + 1 && ContextEvidenceGuards.WordsHorizontal(text, left, right);
+
         Member? AdverbialSpecifierAt(int index)
         {
             ContextLanes.TokenView word = words[index];
@@ -249,7 +285,9 @@ internal static class NominalStructuralProjection
                     ContextEvidenceGuards.IsSyncreticVocativeCompanion(word, reading))
                     continue;
                 if (skipPositionalVerbHomograph && reading.Category == ContextLanes.Category.Verb &&
-                    reading.Features.VerbForm is MorphologicalVerbForm.Finite or MorphologicalVerbForm.Imperative)
+                    (reading.Features.VerbForm is MorphologicalVerbForm.Finite or MorphologicalVerbForm.Imperative ||
+                     classifier && index == headWordIndex && reading.Features.VerbForm == MorphologicalVerbForm.Participle &&
+                     reading.Features.Article is MorphologicalArticle.Full or MorphologicalArticle.Short or MorphologicalArticle.Definite))
                     continue;
                 bool ordinary = reading.Category == category && reading.Features.PartOfSpeech == pos;
                 bool passive = category == ContextLanes.Category.Adjective && reading.Category == ContextLanes.Category.Verb &&
@@ -285,12 +323,16 @@ internal static class NominalStructuralProjection
                 if (!hasCleanNoun) return false;
                 if (index + 1 < words.Count && Whitespace(word, words[index + 1]) && IsUnambiguousFiniteVerbWord(words[index + 1]))
                     return true;
-                int cur = index;
+                int cur = classifier ? index - 1 : index;
                 while (cur > minWordIndex && Whitespace(words[cur - 1], words[cur]) && HasAdnominalModifierReading(words[cur - 1]))
                     cur--;
                 return cur < index && cur > minWordIndex && Whitespace(words[cur - 1], words[cur]) &&
                     !(cur == index - 1 && words[cur].CanonicalText is "това" or "онова") &&
-                    ContextEvidenceGuards.IsExactAdposition(words[cur - 1]);
+                    (ContextEvidenceGuards.IsExactAdposition(words[cur - 1]) ||
+                     classifier && words[cur - 1] is { Complete: true, UsesGraph: false, Readings.Count: > 0 } verb &&
+                     verb.Readings.All(r => r.Category == ContextLanes.Category.Verb &&
+                         r.Features.VerbForm is MorphologicalVerbForm.Finite or MorphologicalVerbForm.Imperative &&
+                         r.Features.DeclaredTransitivity == MorphologicalVerbTransitivity.Transitive));
             }
             if (category == ContextLanes.Category.Adjective && index < headWordIndex)
             {
@@ -463,6 +505,15 @@ internal static class NominalStructuralProjection
         return false;
     }
 
+    private static bool IsClassifierPair(ContextLanes.TokenView classifier, ContextLanes.TokenView outer) =>
+        ContextEvidenceGuards.IsCompoundClassifier(classifier, outer) &&
+        classifier.Complete && !classifier.UsesGraph && classifier.Readings.Count > 0 &&
+        (classifier.Readings.Any(r => r.Features is { PartOfSpeech: MorphologicalPartOfSpeech.Noun,
+             Number: MorphologicalNumber.Singular, Article: MorphologicalArticle.Indefinite } &&
+             ContextEvidenceGuards.HasNominalAxes(r.Features)) || classifier.Readings.All(TextPredicateLinkAnalyzer.Finite)) &&
+        outer.Complete && !outer.UsesGraph && outer.Readings.Count > 0 &&
+        !ContextEvidenceGuards.CanBeBareTemporalAdjunct(outer);
+
     // A definite adjective can head a separate nominal expression. Preserve a
     // compatible clause partition instead of treating the adjacency as one phrase.
     internal static Partition AssessPartition(string text, IReadOnlyList<ContextLanes.TokenView> words,
@@ -576,12 +627,12 @@ internal static class NominalStructuralProjection
                 nouns.Any(n => ContextEvidenceGuards.NominalTupleMatches((r.Features.Number, r.Features.Gender), (n.Number, n.Gender)))))
             return Partition.Supported;
 
-        // 4. Compound loan classifier noun before agreeing outer head noun ("на една секс игра с нож").
-        if (head + 1 < words.Count && Adjacent(head, head + 1) && Exact(words[head + 1]) &&
-            ContextEvidenceGuards.IsCompoundClassifierLoanNoun(words[head].CanonicalText) &&
-            nouns.All(n => n is
-                { Number: MorphologicalNumber.Singular, Article: MorphologicalArticle.Indefinite,
-                  Gender: MorphologicalGender.Masculine or MorphologicalGender.Neuter }))
+        // 4. An attested modifying noun can license a second head or leave its attachment open.
+        bool registered = head + 1 < words.Count && IsClassifierPair(words[head], words[head + 1]);
+        if (head + 1 < words.Count && (registered || ContextEvidenceGuards.HasCompetingClassifierUse(words[head].CanonicalText)) &&
+            Adjacent(head, head + 1) && ContextEvidenceGuards.WordsHorizontal(text, words[head], words[head + 1]) &&
+            Exact(words[head + 1]) &&
+            nouns.All(n => n is { Number: MorphologicalNumber.Singular, Article: MorphologicalArticle.Indefinite }))
         {
             ContextLanes.TokenView outer = words[head + 1];
             bool outerAllNoun = outer.Readings.All(r => r.Category == ContextLanes.Category.Noun ||
@@ -589,7 +640,12 @@ internal static class NominalStructuralProjection
                 ContextEvidenceGuards.IsUnwrittenCapitalizedReading(outer, r));
             bool prepFramed = first >= 1 && Adjacent(first - 1, first) && ContextEvidenceGuards.IsExactAdposition(words[first - 1]) &&
                 (head + 2 == words.Count || !Adjacent(head + 1, head + 2) || ContextEvidenceGuards.IsExactAdposition(words[head + 2]));
-            if (outerAllNoun || prepFramed)
+            bool temporalReading = outer.Readings.Any(r => r.Features.PartOfSpeech == MorphologicalPartOfSpeech.Noun &&
+                r.Features.Article == MorphologicalArticle.Indefinite && ContextEvidenceGuards.IsTemporalOrMeasureLemma(r.Lemma));
+            bool openCompound = outerAllNoun && words[head].Readings.All(r => r.Category == ContextLanes.Category.Noun) &&
+                outer.Readings.Where(r => r.Category == ContextLanes.Category.Noun).All(r =>
+                    r.Features.Article == MorphologicalArticle.Indefinite && !ContextEvidenceGuards.IsTemporalOrMeasureLemma(r.Lemma));
+            if (registered ? outerAllNoun || prepFramed || temporalReading : openCompound)
             {
                 ContextLanes.ReadingView[] outerNounRows = outer.Readings.Where(r =>
                     !ContextEvidenceGuards.IsSourcePlaceholder(outer, r) &&
@@ -605,7 +661,7 @@ internal static class NominalStructuralProjection
                     if (ContextLanes.NominalMembers(outerWords, outerWords.Length - 1, ct,
                             allowAdnominalReadings: true, sentenceInitialFirst: first == 0) is { } outerPhrase &&
                         outerPhrase.Heads.Any(h => h.Attributes.All(rows => rows.Length > 0)))
-                        return Partition.Supported;
+                        return registered ? Partition.Supported : Partition.Unassessed;
                 }
             }
         }
@@ -739,7 +795,7 @@ internal static class NominalStructuralProjection
                     ContextEvidenceGuards.IsUnwrittenCapitalizedReading(words[at], r) || NominalModifier(r.Features) ||
                     ContextEvidenceGuards.TryGetOrdinalAxes(r, out _)))
                 at++;
-            if (!Exact(words[at]) || at == start && words[at].CanonicalText is "сутринта" or "вечерта" or "нощта") return false;
+            if (!Exact(words[at]) || at == start && ContextEvidenceGuards.IsDefiniteDaypart(words[at].CanonicalText)) return false;
             var active = words[at].Readings.Where(r => !ContextEvidenceGuards.IsSourcePlaceholder(words[at], r) &&
                 !ContextEvidenceGuards.IsUnwrittenCapitalizedReading(words[at], r) &&
                 !ContextEvidenceGuards.IsSyncreticVocativeCompanion(words[at], r)).ToArray();

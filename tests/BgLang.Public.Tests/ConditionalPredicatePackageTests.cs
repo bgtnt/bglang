@@ -65,6 +65,115 @@ public sealed partial class PublicPackageTests
     }
 
     [TestMethod, TestCategory("FullPackage")]
+    [DataRow("Аз би бил тук.", "би", "бих")]
+    [DataRow("Ти бих бил тук.", "бих", "би")]
+    [DataRow("Той бих бил тук.", "бих", "би")]
+    [DataRow("Тя бих написала писмото.", "бих", "би")]
+    [DataRow("Ние биха били тук.", "биха", "бихме")]
+    [DataRow("Вие бихме били тук.", "бихме", "бихте")]
+    [DataRow("Те бихте били тук.", "бихте", "биха")]
+    [DataRow("Ние би били тук.", "би", "бихме")]
+    [DataRow("Вие би били тук.", "би", "бихте")]
+    [DataRow("Те бих били тук.", "бих", "биха")]
+    [DataRow("Аз биха бил тук.", "биха", "бих")]
+    [DataRow("Аз не би ли бил тук?", "би", "бих")]
+    [DataRow("Аз би го написал.", "би", "бих")]
+    [DataRow("Ние биха били готови.", "биха", "бихме")]
+    [DataRow("Аз би бил готов.", "би", "бих")]
+    [DataRow("Аз веднага биха приел.", "биха", "бих")]
+    [DataRow("Вие сигурно бих били.", "бих", "бихте")]
+    [DataRow("Вие може би бих били тук.", "бих", "бихте")]
+    public void Conditional_finite_repairs_preserve_construction_and_all_person_number_tuples(
+        string text, string auxiliary, string replacement)
+    {
+        TextAnalysis actual = session.AnalyzeText(text, false, new() { IncludeGrammarEvidence = true }, default);
+        int index = actual.Tokens.Select((token, i) => (token, i)).Single(pair => pair.token.Text == auxiliary).i;
+        var matches = actual.Grammar!.Matches.Where(match => match.RuleId == ConditionalFiniteRule &&
+            match.Assessment == TextGrammarAssessment.Mismatch && match.DependentTokenIndices.Contains(index)).ToArray();
+        Assert.IsNotEmpty(matches, text);
+        foreach (TextGrammarMatch match in matches)
+        {
+            var finiteRepairs = match.Repairs.Where(repair => repair.Edits.Any(edit => edit.TokenIndex == index)).ToArray();
+            Assert.HasCount(1, finiteRepairs, text);
+            TextGrammarRepair repair = finiteRepairs[0];
+            Assert.IsEmpty(repair.Qualifications, text);
+            Assert.HasCount(1, repair.Edits, text);
+            TextGrammarEdit edit = repair.Edits[0];
+            Assert.AreEqual(replacement, edit.Replacement, text);
+            Assert.AreEqual(auxiliary, text.Substring(edit.Start, edit.Length), text);
+            string repaired = text[..edit.Start] + edit.Replacement + text[(edit.Start + edit.Length)..];
+            TextAnalysis after = session.AnalyzeText(repaired, false, new() { IncludeGrammarEvidence = true }, default);
+            Assert.IsTrue(after.PredicateLinks!.Sentences.SelectMany(sentence => sentence.Links).Any(link => link.Kind == ConditionalLink), repaired);
+            Assert.IsFalse(after.Diagnostics.Any(diagnostic => ConditionalAgreementWarning(diagnostic.Code)), repaired);
+        }
+        AssertConditionalInventoryUnchanged(actual);
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
+    public void Conditional_finite_repair_keeps_original_utf16_carrier_offsets_among_repeated_forms()
+    {
+        const string text = "🙂. Аз би бил тук. Ти би бил там.";
+        TextAnalysis actual = session.AnalyzeText(text, false, new() { IncludeGrammarEvidence = true }, default);
+        TextGrammarRepair[] repairs = actual.Grammar!.Matches.Where(match => match.RuleId == ConditionalFiniteRule &&
+            match.Assessment == TextGrammarAssessment.Mismatch).SelectMany(match => match.Repairs).ToArray();
+        Assert.HasCount(1, repairs);
+        Assert.HasCount(1, repairs[0].Edits);
+        TextGrammarEdit edit = repairs[0].Edits[0];
+        Assert.AreEqual(text.IndexOf("би", StringComparison.Ordinal), edit.Start);
+        Assert.AreEqual(2, edit.Length);
+        Assert.AreEqual("бих", edit.Replacement);
+        Assert.AreEqual("би", actual.Tokens[edit.TokenIndex].Text);
+        Assert.AreEqual("🙂. Аз бих бил тук. Ти би бил там.", text[..edit.Start] + edit.Replacement + text[(edit.Start + edit.Length)..]);
+        AssertConditionalInventoryUnchanged(actual);
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
+    [DataRow("Тя бих била тук.", "бих", true)]
+    [DataRow("То бих било тук.", "бих", true)]
+    [DataRow("То бих били тук.", "бих", true)]
+    [DataRow("Бих били тук.", "Бих", false)]
+    public void Conditional_finite_repair_abstains_when_the_subject_or_group_remains_ambiguous(
+        string text, string auxiliary, bool ambiguousFinite)
+    {
+        TextAnalysis actual = session.AnalyzeText(text, false, new() { IncludeGrammarEvidence = true }, default);
+        int index = actual.Tokens.Select((token, i) => (token, i)).Single(pair => pair.token.Text == auxiliary).i;
+        Assert.IsFalse(actual.Grammar!.Matches.SelectMany(match => match.Repairs).SelectMany(repair => repair.Edits)
+            .Any(edit => edit.TokenIndex == index), text);
+        if (ambiguousFinite)
+            Assert.IsTrue(actual.Grammar.Matches.Any(match => match.RuleId == ConditionalFiniteRule &&
+                match.Assessment == TextGrammarAssessment.Ambiguous), text);
+        AssertConditionalInventoryUnchanged(actual);
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
+    [DataRow("Вие може би бих били тук.", "бих")]
+    [DataRow("Вие може би бихте били тук.", "бихте")]
+    public void Conditional_parenthetical_maybe_keeps_its_bi_outside_the_conditional_carrier(
+        string text, string auxiliary)
+    {
+        TextAnalysis actual = session.AnalyzeText(text, false, new() { IncludeGrammarEvidence = true }, default);
+        var links = actual.PredicateLinks!.Sentences.SelectMany(sentence => sentence.Links)
+            .Where(link => link.Kind == ConditionalLink).ToArray();
+        Assert.IsNotEmpty(links, text);
+        Assert.IsTrue(links.All(link => actual.Tokens[link.Left.TokenIndex].Text == auxiliary), text);
+        AssertConditionalInventoryUnchanged(actual);
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
+    public void Conditional_repair_keeps_bi_lexical_homograph_and_quoted_controls()
+    {
+        foreach (string text in new[] { "Той би детето.", "Той би падналия човек.", "Може би бил там.", "„Аз би бил тук.“" })
+        {
+            TextAnalysis actual = session.AnalyzeText(text, false, new() { IncludeGrammarEvidence = true }, default);
+            Assert.IsFalse(actual.PredicateLinks!.Sentences.SelectMany(sentence => sentence.Links).Any(link => link.Kind == ConditionalLink), text);
+            Assert.IsFalse(actual.Grammar!.Matches.Any(match => match.RuleId == ConditionalFiniteRule && match.Repairs.Count > 0), text);
+            AssertConditionalInventoryUnchanged(actual);
+        }
+        Assert.IsTrue(session.Lookup("би", LookupMode.Exact, 256).Any(row => row.Lemma == "бия" &&
+            row.Features.VerbForm == MorphologicalVerbForm.Finite));
+    }
+
+    [TestMethod, TestCategory("FullPackage")]
     [DataRow("Може би бил там.")]
     [DataRow("Той би детето.")]
     [DataRow("Той би падналия човек.")]

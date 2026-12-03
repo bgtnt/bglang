@@ -50,6 +50,7 @@ internal static class SyntaxTreeEditorialProjection
         }).ToArray();
         List<SyntaxTreeSuggestion> suggestions = [];
         List<SyntaxTreeDiagnostic> conflictWarnings = [];
+        HashSet<int> separatedNegations = [];
         HashSet<int> conditionalCopularMatches = [];
         HashSet<int> boundaries = StringInfo.ParseCombiningCharacters(analysis.Text).Append(analysis.Text.Length).ToHashSet();
         var wordsBySpan = analysis.Tokens.Select((token, index) => (token, index)).Where(item => item.token.Kind == TokenKind.Word)
@@ -64,6 +65,9 @@ internal static class SyntaxTreeEditorialProjection
             string replacement = MatchCase(original, diagnostic.ProjectedText);
             if (replacement == original) continue;
             int? editedToken = wordsBySpan[(diagnostic.Start, diagnostic.Length)].Select(item => (int?)item.index).FirstOrDefault();
+            if (diagnostic.Code == "joined_verb_negation_should_be_separate" && editedToken is { } split &&
+                original.StartsWith("не", StringComparison.OrdinalIgnoreCase) && replacement == original.Insert(2, " "))
+                separatedNegations.Add(split);
             int[] participants = (editedToken is { } edited ? new[] { edited } : [])
                 .Concat((diagnostic.Readings ?? []).Select(row => row.TokenIndex))
                 .Concat((diagnostic.GraphReadings ?? []).Select(row => row.TokenIndex))
@@ -77,7 +81,8 @@ internal static class SyntaxTreeEditorialProjection
         if (analysis.Spelling is { } spelling)
             foreach (SpellingWordEvidence word in spelling.Words)
             {
-                if (!BoundWord(word.TokenIndex, word.Start, word.Length) || analysis.Tokens[word.TokenIndex].Text != word.Text) continue;
+                if (separatedNegations.Contains(word.TokenIndex) || !BoundWord(word.TokenIndex, word.Start, word.Length) ||
+                    analysis.Tokens[word.TokenIndex].Text != word.Text) continue;
                 var contextual = (word.ContextualCandidates ?? []).ToLookup(row => row.AlternativeIndex);
                 var ranks = (word.ContextualCandidates ?? []).Select((candidate, rank) => (candidate.AlternativeIndex, rank))
                     .ToLookup(item => item.AlternativeIndex);
@@ -87,7 +92,8 @@ internal static class SyntaxTreeEditorialProjection
                 foreach (int index in order)
                 {
                     FuzzyMatch alternative = word.Alternatives[index];
-                    if (alternative.Distance < 0 || string.IsNullOrEmpty(alternative.Form)) continue;
+                    if (alternative.Distance < 0 || string.IsNullOrEmpty(alternative.Form) ||
+                        DropsVerbNegation(word.Text, alternative)) continue;
                     string replacement = MatchCase(word.Text, alternative.Form);
                     if (replacement == word.Text) continue;
                     SpellingContextCandidate? candidate = contextual[index].FirstOrDefault();
@@ -111,7 +117,7 @@ internal static class SyntaxTreeEditorialProjection
             for (int reviewIndex = 0; reviewIndex < nominal.Reviews.Count; reviewIndex++)
             {
                 NominalRepairReview review = nominal.Reviews[reviewIndex];
-                if (!review.NoChangeRetained || !BoundWord(review.TokenIndex, review.Start, review.Length) ||
+                if (separatedNegations.Contains(review.TokenIndex) || !review.NoChangeRetained || !BoundWord(review.TokenIndex, review.Start, review.Length) ||
                     review.Alternatives.Any(row => row.Alternative.Distance < 0 || string.IsNullOrEmpty(row.Alternative.Form))) continue;
                 bool[] support = review.Alternatives.Select(row => row.Alternative.Distance > 0 && SupportedNominal(row, review)).ToArray();
                 if (!support.Any(value => value)) continue;
@@ -125,6 +131,7 @@ internal static class SyntaxTreeEditorialProjection
                     NominalRepairAlternative row = review.Alternatives[index];
                     if (row.Alternative.Distance == 0) continue;
                     TokenAnalysis token = analysis.Tokens[review.TokenIndex];
+                    if (DropsVerbNegation(token.Text, row.Alternative)) continue;
                     string replacement = MatchCase(token.Text, row.Alternative.Form);
                     if (replacement == token.Text) continue;
                     bool supported = support[index];
@@ -233,6 +240,13 @@ internal static class SyntaxTreeEditorialProjection
                 path.FullTags is { } tags && (uint)graph.FullTagIndex < (uint)tags.Count && !string.IsNullOrWhiteSpace(tags[graph.FullTagIndex]);
         }
     }
+
+    // A one-word lookup may find the affirmative verb even when the split itself is ambiguous.
+    private static bool DropsVerbNegation(string original, FuzzyMatch candidate) =>
+        original.Length == candidate.Form.Length + 2 && original.StartsWith("не", StringComparison.OrdinalIgnoreCase) &&
+        original.AsSpan(2).Equals(candidate.Form, StringComparison.OrdinalIgnoreCase) &&
+        candidate.Readings.Any(row => row.Features is
+            { PartOfSpeech: MorphologicalPartOfSpeech.Verb, VerbForm: MorphologicalVerbForm.Finite });
 
     private static string MatchCase(string original, string form)
     {

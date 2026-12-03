@@ -13,6 +13,167 @@ public sealed class NominalDiagnosticsPackageTests
     private const string Predicate = "productive_morphology_agreement_mismatch";
 
     [TestMethod]
+    public void Adjuncts_after_an_ordinary_noun_leave_agreement_and_repairs_on_the_local_phrase()
+    {
+        using var session = GraphStressAcceptance.Open();
+        TextContextOptions options = new() { IncludeNominalConstructions = true, IncludeGrammarEvidence = true, IncludeAdditionalRoleHeuristics = true };
+        foreach (var (text, modifier, head, replacement, syntaxRole, span) in new[]
+        {
+            ("Комисията публикува подробна отчет вечерта.", "подробна", "отчет", "подробен", TextSyntaxRole.Object, "подробна отчет"),
+            ("Архивите останаха в старата склад зимата.", "старата", "склад", "стария", TextSyntaxRole.PrepositionalObject, "в старата склад")
+        })
+        {
+            var analysis = session.AnalyzeText(text, false, options, default);
+            var warning = analysis.Diagnostics.Single(d => d.Code == Attribute);
+            Assert.AreEqual(modifier, text.Substring(warning.Start, warning.Length), text);
+            var agreement = analysis.Grammar!.Matches.Single(m => m.RuleId == warning.RuleId && m.Assessment == TextGrammarAssessment.Mismatch);
+            Assert.AreEqual(head, analysis.Tokens[agreement.ControllerTokenIndices.Single()].Text, text);
+            Assert.IsTrue(agreement.Repairs.Any(r => r.Edits.Count == 1 && r.Edits[0].Replacement == replacement &&
+                r.Edits[0].Start == warning.Start && r.Edits[0].Length == warning.Length), text);
+            var role = analysis.Syntax!.Sentences.Single().Candidates.Single(c => c.Role == syntaxRole);
+            Assert.AreEqual(span, text.Substring(role.Start, role.Length), text);
+            string corrected = text.Remove(warning.Start, warning.Length).Insert(warning.Start, replacement);
+            Assert.IsFalse(session.AnalyzeText(corrected).Diagnostics.Any(d => d.Code == Attribute), corrected);
+        }
+    }
+
+    [TestMethod]
+    public void A_classifier_preserves_the_original_modifier_and_outer_head_in_agreement_evidence()
+    {
+        using var session = GraphStressAcceptance.Open();
+        TextContextOptions options = new() { IncludeNominalConstructions = true, IncludeGrammarEvidence = true };
+        foreach (var (text, modifier, head, correction) in new[]
+        {
+            ("Тази фирма подготви успешна бизнес среща.", "успешна", "среща", ""),
+            ("Тази фирма подготви успешен бизнес среща.", "успешен", "среща", "успешна"),
+            ("Купих новите тенис ракети.", "новите", "ракети", ""),
+            ("Купих нов тенис ракета.", "нов", "ракета", "нова"),
+            ("Просторният лоби бар приема гости до полунощ.", "Просторният", "бар", ""),
+            ("Хотелът откри модерен спа център през есента.", "модерен", "център", ""),
+            ("Пощата блокира нежеланите имейл съобщения автоматично.", "нежеланите", "съобщения", ""),
+            ("Операторът издаде валидни лифт карти.", "валидни", "карти", ""),
+            ("Операторът издаде валидна лифт карти.", "валидна", "карти", "валидни"),
+            ("Общината осигури свободното паркинг място.", "свободното", "място", ""),
+            ("Общината осигури свободната паркинг място.", "свободната", "място", "свободното"),
+            ("Групата издаде нова рок песен.", "нова", "песен", "")
+        })
+        {
+            var analysis = session.AnalyzeText(text, false, options, default);
+            var phrase = analysis.NominalConstructions!.Phrases.Single(p => analysis.Tokens[p.HeadTokenIndex].Text == head);
+            int attribute = phrase.ModifierTokenIndices.Single();
+            Assert.AreEqual(modifier, analysis.Tokens[attribute].Text, text);
+            Assert.AreEqual(attribute + 2, phrase.HeadTokenIndex, text);
+            Assert.IsEmpty(phrase.ConnectorTokenIndices, text);
+            var rule = analysis.Grammar!.Matches.Single(m => m.RuleId == "local_exact_attribute_agreement.v1" &&
+                m.ControllerTokenIndices.Contains(phrase.HeadTokenIndex));
+            if (correction.Length == 0)
+            {
+                Assert.AreEqual(TextGrammarAssessment.Compatible, rule.Assessment, text);
+                Assert.IsTrue(phrase.HeadSupports.Any(s => s.Reading?.TokenIndex == phrase.HeadTokenIndex &&
+                    s.Members.Any(m => m.TokenIndex == attribute && m.Readings.Any(r => r.TokenIndex == attribute))), text);
+                Assert.IsFalse(analysis.Diagnostics.Any(d => d.Code == Attribute), text);
+            }
+            else
+            {
+                Assert.AreEqual(TextGrammarAssessment.Mismatch, rule.Assessment, text);
+                var warning = analysis.Diagnostics.Single(d => d.Code == Attribute);
+                Assert.AreEqual(modifier, text.Substring(warning.Start, warning.Length), text);
+                Assert.IsTrue(rule.Repairs.Any(r => r.Edits.Count == 1 &&
+                    r.Edits[0].TokenIndex == attribute && r.Edits[0].Replacement == correction), text);
+            }
+        }
+        var degree = session.AnalyzeText("Това са го признали и най-великите джаз музиканти.", false, options, default);
+        var plural = degree.NominalConstructions!.Phrases.Single(p => degree.Tokens[p.HeadTokenIndex].Text == "музиканти");
+        Assert.AreEqual("най-великите", degree.Tokens[plural.ModifierTokenIndices.Single()].Text);
+        Assert.IsTrue(plural.HeadSupports.Any(s => s.Members.Any(m => m.GraphReadings.Count > 0)));
+        Assert.IsFalse(degree.Diagnostics.Any(d => d.Code == Attribute));
+        // карта also inflects карт, and удобно also reads as an adverb. Preserve those readings.
+        foreach (var (text, head) in new[] { ("Операторът издаде валидна лифт карта.", "карта"),
+            ("Операторът издаде валиден лифт карта.", "карта"), ("Общината осигури удобно паркинг място.", "място") })
+        {
+            var analysis = session.AnalyzeText(text, false, options, default);
+            var phrase = analysis.NominalConstructions!.Phrases.Single(p => analysis.Tokens[p.HeadTokenIndex].Text == head);
+            Assert.AreEqual(phrase.HeadTokenIndex - 2, phrase.ModifierTokenIndices.Single(), text);
+            var match = analysis.Grammar!.Matches.Single(m => m.RuleId == "local_exact_attribute_agreement.v1" &&
+                m.ControllerTokenIndices.Contains(phrase.HeadTokenIndex));
+            Assert.AreEqual(TextGrammarAssessment.Ambiguous, match.Assessment, text);
+            Assert.IsEmpty(match.Repairs, text);
+            Assert.IsFalse(analysis.Diagnostics.Any(d => d.Code == Attribute), text);
+        }
+        foreach (string split in new[] { "Големият бизнес закони не спазва.", "Старият поп писма чете.",
+            "Печелившият бизнес среща пречки.", "Харесвам стар рок вечер.", "Харесвам стара рок вечер.",
+            "Търговците обсъдиха печелившата маркетинг стратегия след обед.",
+            "Чуждестранните гост солисти изпълниха увертюрата.",
+            "Фестивалът представи официалния медия партньор на събитието." })
+            Assert.IsFalse(session.AnalyzeText(split, false, options, default).Diagnostics.Any(d => d.Code == Attribute), split);
+        foreach (var (quantity, container) in new[] { ("Купих пресни килограм ябълки.", "килограм"),
+            ("Купих прясна буркан лютеница.", "буркан") })
+        {
+            var measured = session.AnalyzeText(quantity, false, options, default);
+            var local = measured.Grammar!.Matches.Single(m => m.Assessment == TextGrammarAssessment.Mismatch &&
+                m.RuleId == "local_exact_attribute_agreement.v1");
+            Assert.AreEqual(container, measured.Tokens[local.ControllerTokenIndices.Single()].Text, quantity);
+        }
+    }
+
+    [TestMethod]
+    public void Copular_predicate_before_a_bare_temporal_noun_stays_outside_its_nominal_phrase()
+    {
+        using var session = GraphStressAcceptance.Open();
+        TextContextOptions options = new() { IncludeNominalConstructions = true, IncludeGrammarEvidence = true };
+        foreach (var (text, time) in new[]
+        {
+            ("Сложните програми в искането на ръководителя бяха подготвени сутринта.", "сутринта"),
+            ("Новото правило, чиито ръкописи бяха подготвени сутринта, приключи успешно.", "сутринта"),
+            ("Макар че срокът беше изключително кратък сутринта, секретарите обсъдиха писмото.", "сутринта"),
+            ("Писмата бяха готови вечерта.", "вечерта"),
+            ("Бяха подготвени нощта.", "нощта"),
+            ("Влаковете не са били задържани нощта срещу вторник.", "нощта"),
+            ("Ние бихме били готови сутринта.", "сутринта"),
+            ("Дните бяха кратки зимата.", "зимата"),
+            ("Ние сме щастливи лятото.", "лятото")
+        })
+        {
+            var analysis = session.AnalyzeText(text, false, options, default);
+            Assert.IsFalse(analysis.Diagnostics.Any(d => d.Code == Attribute), text);
+            var phrase = analysis.NominalConstructions!.Phrases.Single(p => analysis.Tokens[p.HeadTokenIndex].Text == time);
+            Assert.IsEmpty(phrase.ModifierTokenIndices, text);
+            Assert.IsFalse(analysis.Syntax!.Sentences.SelectMany(s => s.Candidates).Any(c =>
+                c.Role == TextSyntaxRole.Complement && c.Targets.Count > 1 &&
+                c.Targets.Any(t => t.TokenIndex == phrase.HeadTokenIndex)), text);
+            Assert.IsFalse(analysis.Grammar!.Matches.Any(m => m.RuleId == "local_exact_attribute_agreement.v1" &&
+                m.ControllerTokenIndices.Contains(phrase.HeadTokenIndex) && m.Assessment == TextGrammarAssessment.Mismatch), text);
+        }
+        const string simple = "Документите бяха подготвени сутринта.";
+        var result = session.AnalyzeText(simple, false, options with { IncludeAdditionalRoleHeuristics = true }, default);
+        var complement = result.Syntax!.Sentences.Single().Candidates.Single(c => c.Role == TextSyntaxRole.Complement);
+        Assert.AreEqual("подготвени", simple.Substring(complement.Start, complement.Length));
+    }
+
+    [TestMethod]
+    public void Temporal_nouns_preserve_real_attributive_and_predicative_agreement_errors()
+    {
+        using var session = GraphStressAcceptance.Open();
+        TextContextOptions options = new() { IncludeNominalConstructions = true, IncludeGrammarEvidence = true };
+        foreach (var (text, wrong, code) in new[]
+        {
+            ("Това беше студен утро.", "студен", Attribute),
+            ("Преживях тежък сутрин.", "тежък", Attribute),
+            ("Спомням си студен зимата.", "студен", Attribute),
+            ("Това беше кратък история.", "кратък", Attribute),
+            ("Срокът беше кратка сутринта.", "кратка", "productive_predicative_agreement_mismatch"),
+            ("Ние сме готова вечерта.", "готова", "productive_predicative_agreement_mismatch")
+        })
+        {
+            var analysis = session.AnalyzeText(text, false, options, default);
+            var warning = analysis.Diagnostics.Single(d => d.Code == code);
+            Assert.AreEqual(wrong, text.Substring(warning.Start, warning.Length), text);
+            Assert.IsNotEmpty(warning.Readings!, text);
+            if (code != Attribute) Assert.IsFalse(analysis.Diagnostics.Any(d => d.Code == Attribute), text);
+        }
+    }
+
+    [TestMethod]
     public void Fronted_objects_and_implicit_person_subjects_do_not_prove_nominal_agreement_errors()
     {
         using var session = GraphStressAcceptance.Open();

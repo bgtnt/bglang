@@ -397,12 +397,14 @@ internal sealed class SentenceClauseMap
         return list.ToArray();
     }
 
-    internal static bool IsCleanOrBenignLegacyVerb(ReadingView row)
+    internal static bool IsCleanOrBenignLegacyVerb(ReadingView row) =>
+        IsCleanOrBenignLegacyVerb(row.Features, row.Reading);
+
+    internal static bool IsCleanOrBenignLegacyVerb(MorphologicalFeatures f, WordReading? reading)
     {
-        MorphologicalFeatures f = row.Features;
         if (f.HasConflictingFeatures || f.VerbForm is null) return false;
         if (!f.HasUnrecognizedFeatures) return true;
-        if (row.Reading is not { PartOfSpeech: { } rawTag } || f != MorphologicalFeatures.FromTag(rawTag))
+        if (reading is not { PartOfSpeech: { } rawTag } || f != MorphologicalFeatures.FromTag(rawTag))
             return false;
         string stripped = rawTag
             .Replace(",+си", "", StringComparison.Ordinal)

@@ -84,6 +84,27 @@ public sealed class SyntaxTreeProjectionTests
     }
 
     [TestMethod]
+    public void Joined_negation_keeps_the_split_at_its_occurrence_and_never_offers_to_remove_the_particle()
+    {
+        TextAnalysis input = Text("🙂 Нетества Нетества.", "🙂", "Нетества", "Нетества", ".");
+        FuzzyMatch positive = new("тества", 2, [Reading("тества", "тествам", "Глагол:186ti,3л.,Сегашно")]);
+        FuzzyMatch other = new("невеста", 2, [Reading("невеста", "невеста", "Съществително:41,Женски")]);
+        TokenAnalysis split = input.Tokens[2];
+        input = input with
+        {
+            Diagnostics = [new("joined_verb_negation_should_be_separate", split.Start, split.Length, "negation")
+                { ProjectedText = "Не тества" }],
+            Spelling = new(2, 10, new[] { 1, 2 }.Select(i => new SpellingWordEvidence(i, input.Tokens[i].Text,
+                input.Tokens[i].Start, input.Tokens[i].Length, "нетества", SpellingSearchDisposition.Completed,
+                null, [positive, other])).ToArray())
+        };
+        var edits = SyntaxTreeProjection.Build(input).Suggestions.Select(s => s.Edits.Single()).ToArray();
+        CollectionAssert.AreEquivalent(new[] { (split.Start, "Не тества"), (input.Tokens[1].Start, "Невеста") },
+            edits.Select(e => (e.Start, e.Replacement)).ToArray());
+        Assert.IsTrue(input.Spelling.Words.All(w => w.Alternatives.Contains(positive)));
+    }
+
+    [TestMethod]
     public void Spelling_options_keep_all_returned_variants_case_and_valid_previous_modifier_witnesses()
     {
         TextAnalysis input = Text("🙂 Нова Кнгиа. Нова Кнгиа.", "🙂", "Нова", "Кнгиа", ".", "Нова", "Кнгиа", ".");

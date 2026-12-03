@@ -1375,7 +1375,7 @@ internal static class VerbalComplexBinder
         word.Readings.All(r => r.SourceAdverb &&
             r.Features is { PartOfSpeech: MorphologicalPartOfSpeech.Adverb, HasUnrecognizedFeatures: false });
 
-    private static bool TryGetBylParticipleReadings(TokenView word, out int[] rows)
+    internal static bool TryGetBylParticipleReadings(TokenView word, out int[] rows)
     {
         rows = [];
         if (word.UsesGraph || !word.Complete || word.Readings.Count == 0) return false;

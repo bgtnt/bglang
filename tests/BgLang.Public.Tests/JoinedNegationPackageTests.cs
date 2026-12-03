@@ -21,6 +21,15 @@ public sealed partial class PublicPackageTests
     [DataRow("Той неможе да дойде.", 4, "неможе", "не може", "Той не може да дойде.")]
     [DataRow("😀 „Незнам“.", 4, "Незнам", "Не знам", "😀 „Не знам“.")]
     [DataRow("„НЕМОЖЕ“!", 1, "НЕМОЖЕ", "НЕ МОЖЕ", "„НЕ МОЖЕ“!")]
+    [DataRow("Немога.", 0, "Немога", "Не мога", "Не мога.")]
+    [DataRow("Те немогат да спят.", 3, "немогат", "не могат", "Те не могат да спят.")]
+    [DataRow("Той нетрябва да бърза.", 4, "нетрябва", "не трябва", "Той не трябва да бърза.")]
+    [DataRow("Тя неиска да спи.", 3, "неиска", "не иска", "Тя не иска да спи.")]
+    [DataRow("Тя незнае.", 3, "незнае", "не знае", "Тя не знае.")]
+    [DataRow("Аз небих излязъл.", 3, "небих", "не бих", "Аз не бих излязъл.")]
+    [DataRow("Те небиха дошли.", 3, "небиха", "не биха", "Те не биха дошли.")]
+    [DataRow("Той небеше тук.", 4, "небеше", "не беше", "Той не беше тук.")]
+    [DataRow("😀 Ние непътуваме.", 7, "непътуваме", "не пътуваме", "😀 Ние не пътуваме.")]
     public void Joined_negation_public_literal_projection_preserves_original_span_and_raw_fuzzy_evidence(
         string text, int start, string original, string projected, string applied)
     {
@@ -66,7 +75,8 @@ public sealed partial class PublicPackageTests
     [DataRow("Нехая.")]
     [DataRow("Неможещ човек.")]
     [DataRow("Незнайко.")]
-    [DataRow("Немога.")]
+    [DataRow("Недооценявам риска.")]
+    [DataRow("Тя оспори неиска.")] // The suffix also has a noun reading and no verbal context.
     [DataRow("Днес НЕЗНАМ.")]
     [DataRow("нeзнам.")]
     [DataRow("нЕзнам.")]

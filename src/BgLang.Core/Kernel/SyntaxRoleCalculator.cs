@@ -735,6 +735,13 @@ internal static class SyntaxRoleCalculator
                     next = member;
                 }
                 if (Preposition(C(next)) || !Nominal(next)) break;
+                if (clauseMap is not null &&
+                    (postverbalTargets is not null && PredicativeGrammarEvidence.HasTemporalBoundary(text, clauseMap.Words, next, p, cancellationToken) ||
+                     last > first && next == last + 1 && ContextEvidenceGuards.CanBeBareTemporalAdjunct(clauseMap.Words[next]) &&
+                     char.IsLower(clauseMap.Words[next].Token.Text[0]) &&
+                     clauseMap.Words[last] is { Complete: true, UsesGraph: false, Readings.Count: > 0 } noun &&
+                     noun.Readings.All(r => r.Features.PartOfSpeech == MorphologicalPartOfSpeech.Noun &&
+                         !ContextEvidenceGuards.IsTemporalOrMeasureLemma(r.Lemma)))) break;
                 last = next;
             }
             return last;
